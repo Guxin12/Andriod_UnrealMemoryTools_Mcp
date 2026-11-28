@@ -1,8 +1,8 @@
 /*
  * MIT License
  *
- * Copyright (c) 2023 AFan4724
- * Project: https://github.com/AFan4724/AndroidSurfaceImgui-Enhanced
+ * Copyright (c) 2023 Bzi-Han
+ * Project: https://github.com/Bzi-Han/AndroidSurfaceImgui
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -26,12 +26,14 @@
 #ifndef A_NATIVE_WINDOW_CREATOR_H // !A_NATIVE_WINDOW_CREATOR_H
 #define A_NATIVE_WINDOW_CREATOR_H
 
-#include <android/native_window.h>
-#include <android/log.h>
 #include <dlfcn.h>
 #include <sys/system_properties.h>
 
+#include <android/log.h>
+#include <android/native_window.h>
+
 #include <cstdint>
+#include <cstdlib>   // exit() -- see the default: arm of compat::SurfaceComposerClient::CreateSurface()
 #include <memory>
 #include <string>
 #include <string_view>
@@ -39,935 +41,1713 @@
 #include <vector>
 #include <unordered_map>
 #include <unordered_set>
-#include <chrono>
-#include <climits>
 
-// Log system configuration
-#ifndef SURFACE_LOG_TAG
-#define SURFACE_LOG_TAG "AImGui"
-#endif
+#ifndef LOGTAG
+#define LOGTAG "AImGui"
 
-#ifndef SURFACE_LOG_ENABLE
-#define SURFACE_LOG_ENABLE 1  // Set to 0 to completely disable logging
-#endif
+#define LOGTAG_DEFINED 1
+#endif // !TAG
 
-// Log level control
-#ifndef SURFACE_LOG_LEVEL
-#define SURFACE_LOG_LEVEL_ERROR   1
-#define SURFACE_LOG_LEVEL_WARN    2
-#define SURFACE_LOG_LEVEL_INFO    3
-#define SURFACE_LOG_LEVEL_DEBUG   4
-#define SURFACE_LOG_LEVEL         SURFACE_LOG_LEVEL_DEBUG  // Default DEBUG level
-#endif
+#ifndef LogInfo
+#define LogInfo(formatter, ...) __android_log_print(ANDROID_LOG_INFO, LOGTAG, formatter __VA_OPT__(, ) __VA_ARGS__)
+#define LogDebug(formatter, ...) __android_log_print(ANDROID_LOG_DEBUG, LOGTAG, formatter __VA_OPT__(, ) __VA_ARGS__)
+#define LogError(formatter, ...) __android_log_print(ANDROID_LOG_ERROR, LOGTAG, formatter __VA_OPT__(, ) __VA_ARGS__)
 
-// Unified log macro definitions
-#if SURFACE_LOG_ENABLE
-    #define SURFACE_LOG_ERROR(fmt, ...) \
-        do { \
-            if (SURFACE_LOG_LEVEL >= SURFACE_LOG_LEVEL_ERROR) \
-                __android_log_print(ANDROID_LOG_ERROR, SURFACE_LOG_TAG, "[-] " fmt __VA_OPT__(, ) __VA_ARGS__); \
-        } while(0)
-    
-    #define SURFACE_LOG_WARN(fmt, ...) \
-        do { \
-            if (SURFACE_LOG_LEVEL >= SURFACE_LOG_LEVEL_WARN) \
-                __android_log_print(ANDROID_LOG_WARN, SURFACE_LOG_TAG, "[!] " fmt __VA_OPT__(, ) __VA_ARGS__); \
-        } while(0)
-    
-    #define SURFACE_LOG_INFO(fmt, ...) \
-        do { \
-            if (SURFACE_LOG_LEVEL >= SURFACE_LOG_LEVEL_INFO) \
-                __android_log_print(ANDROID_LOG_INFO, SURFACE_LOG_TAG, "[+] " fmt __VA_OPT__(, ) __VA_ARGS__); \
-        } while(0)
-    
-    #define SURFACE_LOG_DEBUG(fmt, ...) \
-        do { \
-            if (SURFACE_LOG_LEVEL >= SURFACE_LOG_LEVEL_DEBUG) \
-                __android_log_print(ANDROID_LOG_DEBUG, SURFACE_LOG_TAG, "[*] " fmt __VA_OPT__(, ) __VA_ARGS__); \
-        } while(0)
-    
-    #define SURFACE_LOG_TRACE(fmt, ...) \
-        do { \
-            if (SURFACE_LOG_LEVEL >= SURFACE_LOG_LEVEL_DEBUG) \
-                __android_log_print(ANDROID_LOG_DEBUG, SURFACE_LOG_TAG, "[=] " fmt __VA_OPT__(, ) __VA_ARGS__); \
-        } while(0)
-#else
-    #define SURFACE_LOG_ERROR(fmt, ...)   ((void)0)
-    #define SURFACE_LOG_WARN(fmt, ...)    ((void)0)
-    #define SURFACE_LOG_INFO(fmt, ...)    ((void)0)
-    #define SURFACE_LOG_DEBUG(fmt, ...)   ((void)0)
-    #define SURFACE_LOG_TRACE(fmt, ...)   ((void)0)
-#endif
+#define LogInfo_DEFINED 1
+#endif // !LogInfo
 
-#define ResolveMethod(ClassName, MethodName, Handle, MethodSignature)                                                                    \
-    ClassName##__##MethodName = reinterpret_cast<decltype(ClassName##__##MethodName)>(symbolMethod.Find(Handle, MethodSignature));       \
-    if (nullptr == ClassName##__##MethodName)                                                                                            \
-    {                                                                                                                                    \
-        SURFACE_LOG_ERROR("Method not found: %s -> %s::%s", MethodSignature, #ClassName, #MethodName); \
-    }
+namespace android::anative_window_creator::detail::types
+{
+    /**
+     * The following types and structures are adapted from AOSP.
+     */
 
-namespace android {
-    namespace detail {
-        namespace ui {
-            // A LayerStack identifies a Z-ordered group of layers. A layer can only be associated to a single
-            // LayerStack, but a LayerStack can be associated to multiple displays, mirroring the same content.
-            struct LayerStack
-            {
-                uint32_t id = UINT32_MAX;
-            };
+    enum class PixelFormat
+    {
+        UNKNOWN = 0,
+        CUSTOM = -4,
+        TRANSLUCENT = -3,
+        TRANSPARENT = -2,
+        OPAQUE = -1,
+        RGBA_8888 = 1,
+        RGBX_8888 = 2,
+        RGB_888 = 3,
+        RGB_565 = 4,
+        BGRA_8888 = 5,
+        RGBA_5551 = 6,
+        RGBA_4444 = 7,
+        RGBA_FP16 = 22,
+        RGBA_1010102 = 43,
+        R_8 = 0x38,
+    };
 
-            enum class Rotation
-            {
-                Rotation0 = 0,
-                Rotation90 = 1,
-                Rotation180 = 2,
-                Rotation270 = 3
-            };
+    enum class WindowFlags : uint32_t
+    { // (keep in sync with SurfaceControl.java)
+        eHidden = 0x00000004,
+        eDestroyBackbuffer = 0x00000020,
+        eSkipScreenshot = 0x00000040,
+        eSecure = 0x00000080,
+        eNonPremultiplied = 0x00000100,
+        eOpaque = 0x00000400,
+        eProtectedByApp = 0x00000800,
+        eProtectedByDRM = 0x00001000,
+        eCursorWindow = 0x00002000,
+        eNoColorFill = 0x00004000,
 
-            // A simple value type representing a two-dimensional size.
-            struct Size
-            {
-                int32_t width = -1;
-                int32_t height = -1;
-            };
+        eFXSurfaceBufferQueue = 0x00000000,
+        eFXSurfaceEffect = 0x00020000,
+        eFXSurfaceBufferState = 0x00040000,
+        eFXSurfaceContainer = 0x00080000,
+        eFXSurfaceMask = 0x000F0000,
+    };
 
-            // Transactional state of physical or virtual display. Note that libgui defines
-            // android::DisplayState as a superset of android::ui::DisplayState.
-            struct DisplayState
-            {
-                LayerStack layerStack;
-                Rotation orientation = Rotation::Rotation0;
-                Size layerStackSpaceRect;
-            };
+    enum class MetadataType : uint32_t
+    {
+        OWNER_UID = 1,
+        WINDOW_TYPE = 2,
+        TASK_ID = 3,
+        MOUSE_CURSOR = 4,
+        ACCESSIBILITY_ID = 5,
+        OWNER_PID = 6,
+        DEQUEUE_TIME = 7,
+        GAME_MODE = 8
+    };
 
-            typedef int64_t nsecs_t; // nano-seconds
-            struct DisplayInfo
-            {
-                uint32_t w{0};
-                uint32_t h{0};
-                float xdpi{0};
-                float ydpi{0};
-                float fps{0};
-                float density{0};
-                uint8_t orientation{0};
-                bool secure{false};
-                nsecs_t appVsyncOffset{0};
-                nsecs_t presentationDeadline{0};
-                uint32_t viewportW{0};
-                uint32_t viewportH{0};
-            };
+    enum
+    {
+        WINDOW_TYPE_DONT_SCREENSHOT = 441731
+    };
 
-            enum class DisplayType
-            {
-                DisplayIdMain = 0,
-                DisplayIdHdmi = 1
-            };
-
-            struct PhysicalDisplayId
-            {
-                uint64_t value;
-            };
-
-            struct Rect
-            {
-                int32_t left;
-                int32_t top;
-                int32_t right;
-                int32_t bottom;
-            };
-        }
-
-        struct String8;
-
-        struct LayerMetadata;
-
-        struct Surface;
-
-        struct SurfaceControl;
-
-        struct SurfaceComposerClientTransaction;
-
-        struct SurfaceComposerClient;
-
-        template <typename any_t>
-        struct StrongPointer
-        {
-            union
-            {
-                any_t *pointer;
-                char padding[sizeof(std::max_align_t)];
-            };
-
-            inline any_t *operator->() const { return pointer; }
-            inline any_t *get() const { return pointer; }
-            inline explicit operator bool() const { return nullptr != pointer; }
+    template <typename any_t>
+    struct StrongPointer
+    {
+        union {
+            any_t *pointer;
+            char padding[sizeof(std::max_align_t)];
         };
 
-        struct Functionals
+        inline any_t *operator->() const
         {
-            struct SymbolMethod
+            return pointer;
+        }
+        inline any_t *get() const
+        {
+            return pointer;
+        }
+        inline explicit operator bool() const
+        {
+            return nullptr != pointer;
+        }
+    };
+
+    template <typename enum_t>
+    constexpr enum_t operator|(enum_t lhs, enum_t rhs)
+        requires std::is_enum_v<enum_t>
+    {
+        using underlying_t = std::underlying_type_t<enum_t>;
+
+        return static_cast<enum_t>(static_cast<underlying_t>(lhs) | static_cast<underlying_t>(rhs));
+    }
+
+    template <typename enum_t>
+    constexpr enum_t operator|=(enum_t &lhs, enum_t rhs)
+        requires std::is_enum_v<enum_t>
+    {
+        return (lhs = lhs | rhs);
+    }
+} // namespace android::anative_window_creator::detail::types
+
+namespace android::anative_window_creator::detail::types::ui
+{
+    /**
+     * The following types and structures are adapted from AOSP android::ui.
+     */
+
+    typedef int64_t nsecs_t; // nano-seconds
+
+    enum class Rotation
+    {
+        Rotation0 = 0,
+        Rotation90 = 1,
+        Rotation180 = 2,
+        Rotation270 = 3
+    };
+
+    enum class DisplayType
+    {
+        DisplayIdMain = 0,
+        DisplayIdHdmi = 1
+    };
+
+    // A LayerStack identifies a Z-ordered group of layers. A layer can only be associated to a single
+    // LayerStack, but a LayerStack can be associated to multiple displays, mirroring the same content.
+    struct LayerStack
+    {
+        uint32_t id = UINT32_MAX;
+    };
+
+    // A simple value type representing a two-dimensional size.
+    struct Size
+    {
+        int32_t width = -1;
+        int32_t height = -1;
+    };
+
+    // Transactional state of physical or virtual display. Note that libgui defines
+    // android::DisplayState as a superset of android::ui::DisplayState.
+    struct DisplayState
+    {
+        LayerStack layerStack;
+        Rotation orientation = Rotation::Rotation0;
+        Size layerStackSpaceRect;
+    };
+
+    struct DisplayInfo
+    {
+        uint32_t w{0};
+        uint32_t h{0};
+        float xdpi{0};
+        float ydpi{0};
+        float fps{0};
+        float density{0};
+        uint8_t orientation{0};
+        bool secure{false};
+        nsecs_t appVsyncOffset{0};
+        nsecs_t presentationDeadline{0};
+        uint32_t viewportW{0};
+        uint32_t viewportH{0};
+    };
+
+    struct PhysicalDisplayId
+    {
+        uint64_t value;
+    };
+} // namespace android::anative_window_creator::detail::types::ui
+
+namespace android::anative_window_creator::detail::types::apis::libutils
+{
+    namespace generic
+    {
+        using RefBase__IncStrong = void (*)(void *thiz, void *id);
+        using RefBase__DecStrong = void (*)(void *thiz, void *id);
+
+        using String8__Constructor = void *(*)(void *thiz, const char *const string);
+        using String8__Destructor = void (*)(void *thiz);
+    } // namespace generic
+} // namespace android::anative_window_creator::detail::types::apis::libutils
+
+namespace android::anative_window_creator::detail::types::apis::libgui
+{
+    namespace v5_v7
+    {
+        // SurfaceComposerClient::createSurface(
+        //         const String8& name,
+        //         uint32_t w,
+        //         uint32_t h,
+        //         PixelFormat format,
+        //         uint32_t flags)
+        using SurfaceComposerClient__CreateSurface = StrongPointer<void> (*)(void *thiz, void *name, uint32_t w, uint32_t h, PixelFormat format, WindowFlags flags);
+
+        using SurfaceComposerClient__OpenGlobalTransaction__Static = void (*)();
+        using SurfaceComposerClient__CloseGlobalTransaction__Static = void (*)(bool synchronous);
+
+        using SurfaceControl__SetLayer = void *(*)(void *thiz, int32_t z);
+
+        // enum {
+        //     // The API number used to indicate the currently connected producer
+        //     CURRENTLY_CONNECTED_API = -1,
+        //
+        //     // The API number used to indicate that no producer is connected
+        //     NO_CONNECTED_API        = 0,
+        // };
+        using Surface__DisConnect = void *(*)(void *thiz, int api);
+    } // namespace v5_v7
+
+    namespace v8_v9
+    {
+        // SurfaceComposerClient::createSurface(
+        //         const String8& name,
+        //         uint32_t w,
+        //         uint32_t h,
+        //         PixelFormat format,
+        //         uint32_t flags,
+        //         SurfaceControl* parent,
+        //         uint32_t windowType,
+        //         uint32_t ownerUid)
+        using SurfaceComposerClient__CreateSurface = StrongPointer<void> (*)(void *thiz, void *name, uint32_t w, uint32_t h, PixelFormat format, WindowFlags flags, void *parent, uint32_t windowType, uint32_t ownerUid);
+    } // namespace v8_v9
+
+    namespace v8_v12
+    {
+        using SurfaceComposerClient__Transaction__Apply = int32_t (*)(void *thiz, bool synchronous);
+    } // namespace v8_v12
+
+    namespace v10
+    {
+        // SurfaceComposerClient::createSurface(const String8& name, uint32_t w, uint32_t h,
+        //         PixelFormat format, uint32_t flags,
+        //         SurfaceControl* parent,
+        //         LayerMetadata metadata)
+        using SurfaceComposerClient__CreateSurface = StrongPointer<void> (*)(void *thiz, void *name, uint32_t w, uint32_t h, PixelFormat format, WindowFlags flags, void *parent, void *metadata);
+    } // namespace v10
+
+    namespace v10_v12
+    {
+        // SurfaceComposerClient::Transaction& SurfaceComposerClient::Transaction::setInputWindowInfo(
+        //         const sp<SurfaceControl>& sc,
+        //         const InputWindowInfo& info)
+        using SurfaceComposerClient__Transaction__SetInputWindowInfo = void *(*)(void *thiz, StrongPointer<void> &surfaceControl, void *inputWindowInfo);
+    } // namespace v10_v12
+
+    namespace v11
+    {
+        // SurfaceComposerClient::createSurface(const String8& name, uint32_t w, uint32_t h,
+        //         PixelFormat format, uint32_t flags,
+        //         SurfaceControl* parent,
+        //         LayerMetadata metadata,
+        //         uint32_t* outTransformHint)
+        using SurfaceComposerClient__CreateSurface = StrongPointer<void> (*)(void *thiz, void *name, uint32_t w, uint32_t h, PixelFormat format, WindowFlags flags, void *parent, void *metadata, uint32_t *outTransformHint);
+    } // namespace v11
+
+    namespace v12_v13
+    {
+        // SurfaceComposerClient::createSurface(const String8& name, uint32_t w, uint32_t h,
+        //         PixelFormat format, uint32_t flags,
+        //         const sp<IBinder>& parentHandle,
+        //         LayerMetadata metadata,
+        //         uint32_t* outTransformHint)
+        using SurfaceComposerClient__CreateSurface = StrongPointer<void> (*)(void *thiz, void *name, uint32_t w, uint32_t h, PixelFormat format, WindowFlags flags, void **parentHandle, void *metadata, uint32_t *outTransformHint);
+    } // namespace v12_v13
+
+    namespace v13_v15
+    {
+        // SurfaceComposerClient::Transaction& SurfaceComposerClient::Transaction::setInputWindowInfo(
+        //         const sp<SurfaceControl>& sc, const WindowInfo& info)
+        using SurfaceComposerClient__Transaction__SetInputWindowInfo = void *(*)(void *thiz, StrongPointer<void> &surfaceControl, void *windowInfo);
+    } // namespace v13_v15
+
+    namespace v13_infinite
+    {
+        using SurfaceComposerClient__Transaction__Apply = int32_t (*)(void *thiz, bool synchronous, bool oneWay);
+    } // namespace v13_infinite
+
+    namespace v14_v16
+    {
+        // SurfaceComposerClient::createSurface(const String8& name, uint32_t w, uint32_t h,
+        //         PixelFormat format, int32_t flags,
+        //         const sp<IBinder>& parentHandle,
+        //         LayerMetadata metadata,            // <-- BY VALUE
+        //         uint32_t* outTransformHint)
+        //
+        // This range used to be named v14_infinite and to stretch all the way up. It no longer does:
+        // Android 17 switched `metadata` to a const reference, so 16 is now the hard upper bound.
+        // Verified against AOSP refs/heads/android16-release (blob 5c348cb9) and
+        // refs/heads/android16-qpr2-release (blob eb1f18bc): both still take it BY VALUE, so 16 base
+        // AND 16 QPR1/QPR2 are covered by this one range -- QPR never touched createSurface, it only
+        // ever diverged on mirrorSurface. 14/15 were not re-pulled; they are assumed unchanged here,
+        // which is safe because the by-value spelling is what the existing {14,16} symbol encodes.
+        // Android 17 lives in v17_infinite below.
+        using SurfaceComposerClient__CreateSurface = StrongPointer<void> (*)(void *thiz, void *name, uint32_t w, uint32_t h, PixelFormat format, WindowFlags flags, void **parentHandle, void *metadata, uint32_t *outTransformHint);
+    } // namespace v14_v16
+
+    namespace v16_infinite
+    {
+        // SurfaceComposerClient::Transaction& SurfaceComposerClient::Transaction::setInputWindowInfo(
+        //         const sp<SurfaceControl>& sc, sp<WindowInfoHandle> info)
+        using SurfaceComposerClient__Transaction__SetInputWindowInfo = void *(*)(void *thiz, StrongPointer<void> &surfaceControl, void *windowInfoHandle);
+    } // namespace v16_infinite
+
+    namespace v16_qpr_infinite
+    {
+        // Android 16 QPR (Quarterly Platform Release) changed the signature to:
+        //     sp<SurfaceControl> SurfaceComposerClient::mirrorSurface(SurfaceControl* mirrorFromSurface,
+        //                                                             SurfaceControl* stopAt = nullptr)
+        // `stopAt` cuts the mirrored hierarchy at the given layer (layers z-ordered above it are
+        // excluded). Passing nullptr reproduces exactly the legacy single-argument behaviour, i.e.
+        // the whole hierarchy gets mirrored.
+        //
+        // NOTE: non-QPR Android 16 (base/s1/s2) still ships the single-argument overload, and both
+        //       report ro.build.version.release == "16", so SystemVersion cannot separate them.
+        //       The variant actually present in libgui.so is detected at resolve time instead.
+        using SurfaceComposerClient__MirrorSurface = StrongPointer<void> (*)(void *thiz, void *mirrorFromSurface, void *stopAt);
+    } // namespace v16_qpr_infinite
+
+    namespace v17_infinite
+    {
+        // Android 17 changed the signature AGAIN, adding a third parameter:
+        //     sp<SurfaceControl> SurfaceComposerClient::mirrorSurface(SurfaceControl* mirrorFromSurface,
+        //                                                             SurfaceControl* stopAt = nullptr,
+        //                                                             SurfaceControl* cropBy = nullptr)
+        // `cropBy` crops the mirrored layer to the geometry of the given layer. In AOSP that path is
+        // guarded by the aconfig flag com.android.graphics.surfaceflinger.mirror_with_crop: when the
+        // flag is off and cropBy is non-null, mirrorSurface logs "Mirroring with cropBy is currently
+        // unsupported." and returns nullptr. Passing nullptr for BOTH stopAt and cropBy therefore
+        // reproduces exactly the legacy single-argument behaviour: the whole hierarchy gets mirrored,
+        // uncropped.
+        //
+        // NOTE: Android 17 exports ONLY this three-argument symbol -- the one- and two-argument
+        //       overloads are gone from its libgui.so. Unlike the 16 vs 16-QPR case, which no version
+        //       number can separate, 17+ leaves nothing to disambiguate: this overload IS selected by
+        //       version number (SystemVersion >= 17) and never by probing, exactly like the
+        //       v14_v16 / v17_infinite pair of CreateSurface. See compat::SurfaceComposerClient::MirrorSurface().
+        using SurfaceComposerClient__MirrorSurface = StrongPointer<void> (*)(void *thiz, void *mirrorFromSurface, void *stopAt, void *cropBy);
+
+        // Android 17 also changed createSurface, but far less visibly: the parameter LIST is the
+        // same eight parameters, only the seventh one's pass-by convention moved.
+        //     Android 14 ~ 16 : createSurface(..., LayerMetadata metadata, ...)          // BY VALUE
+        //     Android 17+     : createSurface(..., const LayerMetadata& metadata, ...)   // BY CONST REF
+        // (AOSP libs/gui/include/gui/SurfaceComposerClient.h, refs/heads/android17-release,
+        //  blob 068c0804e209e0a2e9df6b85ae23c62ee447f8ca -- identical on android17-security-release.)
+        //
+        // That one qualifier rewrite changes the mangled name, which is the whole point here:
+        //     14 ~ 16 : ...jjiiRKNS_2spINS_7IBinderEEENS_3gui13LayerMetadataEPj
+        //     17+     : ...jjiiRKNS_2spINS_7IBinderEERKNS_3gui13LayerMetadataEPj
+        //                                                   ^^^ "RK" = reference-to-const, newly added
+        // So the pre-17 symbol simply DOES NOT EXIST in a 17 libgui.so, and dlsym() on it returns
+        // nullptr. This is why the descriptor range had to stop at 16 instead of UINT_MAX.
+        //
+        // The function-pointer TYPE, however, is unchanged from v14_v16 -- and that is not luck, it
+        // follows from the Itanium C++ ABI: gui::LayerMetadata has a non-trivial copy constructor, so
+        // it is NON-TRIVIAL for AAPCS64 purposes and is passed indirectly in BOTH spellings, as a
+        // pointer to the argument. by-value merely obliges the CALLER to construct a copy first and
+        // pass that; by-const-ref passes the original straight through. Either way what crosses the
+        // boundary is one address, hence the same `void *metadata` and the same call shape as
+        // v14_v16 -- the caller needs no #if on the version, only ApiInvoker picks a different cast.
+        // compat::SurfaceComposerClient::CreateSurface() hands over its local `layerMetadata` buffer,
+        // which outlives the call, so it is valid to bind a const reference to it.
+
+        //sp<SurfaceControl> createSurface(const String8& name, // name of the surface
+        //                             uint32_t w,          // width in pixel
+        //                             uint32_t h,          // height in pixel
+        //                             PixelFormat format,  // pixel-format desired
+        //                             int32_t flags = 0,   // usage flags
+        //                             const sp<IBinder>& parentHandle = nullptr, // parentHandle
+        //                             const LayerMetadata& metadata = LayerMetadata(), // metadata
+        //                             uint32_t* outTransformHint = nullptr);
+        using SurfaceComposerClient__CreateSurface = StrongPointer<void> (*)(void *thiz, void *name, uint32_t w, uint32_t h, PixelFormat format, WindowFlags flags, void **parentHandle, void *metadata, uint32_t *outTransformHint);
+
+
+        //SurfaceComposerClient::Transaction& SurfaceComposerClient::Transaction::setInputWindowInfo(
+                //const sp<SurfaceControl>& sc, const sp<WindowInfoHandle>& info)
+        //using SurfaceComposerClient__Transaction__SetInputWindowInfo = void *(*)(void *thiz, StrongPointer<void> &surfaceControl, void *windowInfoHandle);
+
+    } // namespace v17_infinite
+
+    namespace generic
+    {
+        using LayerMetadata__Constructor = void (*)(void *thiz);
+        using LayerMetadata__SetInt32 = void (*)(void *thiz, MetadataType key, int32_t value);
+
+        using SurfaceComposerClient__Constructor = void *(*)(void *thiz);
+        // Android 11 ~ 16 non-QPR: sp<SurfaceControl> mirrorSurface(SurfaceControl* mirrorFromSurface)
+        using SurfaceComposerClient__MirrorSurface = StrongPointer<void> (*)(void *thiz, void *mirrorFromSurface);
+        // Static
+        using SurfaceComposerClient__GetInternalDisplayToken__Static = StrongPointer<void> (*)();
+        using SurfaceComposerClient__GetBuiltInDisplay__Static = StrongPointer<void> (*)(ui::DisplayType type);
+        using SurfaceComposerClient__GetDisplayState__Static = int32_t (*)(StrongPointer<void> &display, ui::DisplayState *displayState);
+        using SurfaceComposerClient__GetDisplayInfo__Static = int32_t (*)(StrongPointer<void> &display, ui::DisplayInfo *displayInfo);
+        using SurfaceComposerClient__GetPhysicalDisplayIds__Static = std::vector<ui::PhysicalDisplayId> (*)();
+        using SurfaceComposerClient__GetPhysicalDisplayToken__Static = StrongPointer<void> (*)(ui::PhysicalDisplayId displayId);
+
+        using SurfaceComposerClient__Transaction__CopyConstructor = void *(*)(void *thiz, void *other);
+        using SurfaceComposerClient__Transaction__Constructor = void *(*)(void *thiz);
+        using SurfaceComposerClient__Transaction__SetLayer = void *(*)(void *thiz, StrongPointer<void> &surfaceControl, int32_t z);
+        using SurfaceComposerClient__Transaction__SetTrustedOverlay = void *(*)(void *thiz, StrongPointer<void> &surfaceControl, bool isTrustedOverlay);
+        using SurfaceComposerClient__Transaction__SetLayerStack = void *(*)(void *thiz, StrongPointer<void> &surfaceControl, uint32_t layerStack);
+        using SurfaceComposerClient__Transaction__Show = void *(*)(void *thiz, StrongPointer<void> &surfaceControl);
+        using SurfaceComposerClient__Transaction__Hide = void *(*)(void *thiz, StrongPointer<void> &surfaceControl);
+        using SurfaceComposerClient__Transaction__Reparent = void *(*)(void *thiz, StrongPointer<void> &surfaceControl, StrongPointer<void> &newParentHandle);
+        using SurfaceComposerClient__Transaction__SetMatrix = void *(*)(void *thiz, StrongPointer<void> &surfaceControl, float dsdx, float dtdx, float dtdy, float dsdy);
+        using SurfaceComposerClient__Transaction__SetPosition = void *(*)(void *thiz, StrongPointer<void> &surfaceControl, float x, float y);
+
+        using SurfaceControl__GetSurface = StrongPointer<void> (*)(void *thiz);
+        using SurfaceControl__DisConnect = void (*)(void *thiz);
+        using SurfaceControl__GetParentingLayer = StrongPointer<void> (*)(void *thiz);
+    } // namespace generic
+} // namespace android::anative_window_creator::detail::types::apis::libgui
+
+namespace android::anative_window_creator::detail::types::apis
+{
+    struct ApiDescriptor
+    {
+        size_t minVersion;
+        size_t maxVersion;
+        void **storeToTarget;
+        const char *apiSignature;
+
+        // When true a failed lookup is NOT fatal: *storeToTarget is left as nullptr and the caller
+        // is expected to pick whichever overload the running libgui.so actually exports.
+        // Used for APIs whose signature changed inside a single Android release (16 vs 16 QPR).
+        // Defaults to false, so every existing descriptor keeps its strict behaviour.
+        bool isOptional = false;
+
+        bool IsSupported(size_t currentVersion) const
+        {
+            return currentVersion >= minVersion && currentVersion <= maxVersion;
+        }
+    };
+} // namespace android::anative_window_creator::detail::types::apis
+
+namespace android::anative_window_creator::detail::apis
+{
+    namespace libutils
+    {
+        struct RefBase
+        {
+            struct ApiTable
             {
-                void *(*Open)(const char *filename, int flag) = nullptr;
-                void *(*Find)(void *handle, const char *symbol) = nullptr;
-                int (*Close)(void *handle) = nullptr;
+                void *IncStrong;
+                void *DecStrong;
             };
 
-            size_t systemVersion = 13;
-
-            void (*RefBase__IncStrong)(void *thiz, void *id) = nullptr;
-            void (*RefBase__DecStrong)(void *thiz, void *id) = nullptr;
-
-            void (*String8__Constructor)(void *thiz, const char *const data) = nullptr;
-            void (*String8__Destructor)(void *thiz) = nullptr;
-
-            void (*LayerMetadata__Constructor)(void *thiz) = nullptr;
-            void (*LayerMetadata__setInt32)(void *thiz, uint32_t key, int32_t value) = nullptr;
-
-            void (*SurfaceComposerClient__Constructor)(void *thiz) = nullptr;
-            void (*SurfaceComposerClient__Destructor)(void *thiz) = nullptr;
-            StrongPointer<void> (*SurfaceComposerClient__CreateSurface)(void *thiz, void *name, uint32_t w, uint32_t h, int32_t format, uint32_t flags, void *parentHandle, void *layerMetadata, uint32_t *outTransformHint) = nullptr;
-            StrongPointer<void> (*SurfaceComposerClient__CreateSurface_and8)(void *thiz, void *name, uint32_t w, uint32_t h, int32_t format, uint32_t flags, void *parentHandle, uint32_t windowType, uint32_t ownerUid) = nullptr;
-            StrongPointer<void> (*SurfaceComposerClient__CreateSurface_and9)(void *thiz, void *name, uint32_t w, uint32_t h, int32_t format, uint32_t flags, void *parentHandle, int32_t windowType, int32_t ownerUid) = nullptr;
-            StrongPointer<void> (*SurfaceComposerClient__MirrorSurface)(void *thiz, void *mirrorFromSurface) = nullptr;
-            StrongPointer<void> (*SurfaceComposerClient__GetInternalDisplayToken)() = nullptr;
-            StrongPointer<void> (*SurfaceComposerClient__GetBuiltInDisplay)(ui::DisplayType type) = nullptr;
-            int32_t (*SurfaceComposerClient__GetDisplayState)(StrongPointer<void> &display, ui::DisplayState *displayState) = nullptr;
-            int32_t (*SurfaceComposerClient__GetDisplayInfo)(StrongPointer<void> &display, ui::DisplayInfo *displayInfo) = nullptr;
-            std::vector<ui::PhysicalDisplayId> (*SurfaceComposerClient__GetPhysicalDisplayIds)() = nullptr;
-            StrongPointer<void> (*SurfaceComposerClient__GetPhysicalDisplayToken)(ui::PhysicalDisplayId displayId) = nullptr;
-
-            void (*SurfaceComposerClient__OpenGlobalTransaction)() = nullptr;
-            void (*SurfaceComposerClient__CloseGlobalTransaction)(bool synchronous) = nullptr;
-
-            void (*SurfaceComposerClient__Transaction__Constructor)(void *thiz) = nullptr;
-            void *(*SurfaceComposerClient__Transaction__SetLayer)(void *thiz, StrongPointer<void> &surfaceControl, int32_t z) = nullptr;
-            void *(*SurfaceComposerClient__Transaction__SetTrustedOverlay)(void *thiz, StrongPointer<void> &surfaceControl, bool isTrustedOverlay) = nullptr;
-            void *(*SurfaceComposerClient__Transaction__SetLayerStack)(void *thiz, StrongPointer<void> &surfaceControl, uint32_t layerStack) = nullptr;
-            void *(*SurfaceComposerClient__Transaction__Show)(void *thiz, StrongPointer<void> &surfaceControl) = nullptr;
-            void *(*SurfaceComposerClient__Transaction__Hide)(void *thiz, StrongPointer<void> &surfaceControl) = nullptr;
-            void *(*SurfaceComposerClient__Transaction__Reparent)(void *thiz, StrongPointer<void> &surfaceControl, StrongPointer<void> &newParentHandle) = nullptr;
-            void *(*SurfaceComposerClient__Transaction__SetMatrix)(void *thiz, StrongPointer<void> &surfaceControl, float dsdx, float dtdx, float dtdy, float dsdy) = nullptr;
-            void *(*SurfaceComposerClient__Transaction__SetPosition)(void *thiz, StrongPointer<void> &surfaceControl, float x, float y) = nullptr;
-            int32_t (*SurfaceComposerClient__Transaction__Apply)(void *thiz, bool synchronous, bool oneWay) = nullptr;
-
-            int32_t (*SurfaceControl__Validate)(void *thiz) = nullptr;
-            StrongPointer<Surface> (*SurfaceControl__GetSurface)(void *thiz) = nullptr;
-            void (*SurfaceControl__DisConnect)(void *thiz) = nullptr;
-            void *(*SurfaceControl__SetLayer)(void *thiz, int32_t z) = nullptr;
-            
-            // Surface related methods
-            void (*Surface__DisConnect)(void *thiz, int32_t api) = nullptr;
-
-            Functionals(const SymbolMethod &symbolMethod)
-            {
-                std::string systemVersionString(128, 0);
-
-                systemVersionString.resize(__system_property_get("ro.build.version.release", systemVersionString.data()));
-                if (!systemVersionString.empty())
-                    systemVersion = std::stoi(systemVersionString);
-
-                if (5 > systemVersion)
-                {
-                    SURFACE_LOG_ERROR("Unsupported system version: %zu", systemVersion);
-                    return;
-                }
-
-#ifdef __LP64__
-                auto libgui = symbolMethod.Open("/system/lib64/libgui.so", RTLD_LAZY);
-                auto libutils = symbolMethod.Open("/system/lib64/libutils.so", RTLD_LAZY);
-#else
-                auto libgui = symbolMethod.Open("/system/lib/libgui.so", RTLD_LAZY);
-                auto libutils = symbolMethod.Open("/system/lib/libutils.so", RTLD_LAZY);
-#endif
-                //libutils
-                ResolveMethod(RefBase, IncStrong, libutils, "_ZNK7android7RefBase9incStrongEPKv");
-                ResolveMethod(RefBase, DecStrong, libutils, "_ZNK7android7RefBase9decStrongEPKv");
-
-                ResolveMethod(String8, Constructor, libutils, "_ZN7android7String8C2EPKc");
-                ResolveMethod(String8, Destructor, libutils, "_ZN7android7String8D2Ev");
-                
-                //libgui
-                if (10 <= systemVersion && 13 >= systemVersion) {
-                    ResolveMethod(LayerMetadata, Constructor, libgui, "_ZN7android13LayerMetadataC2Ev");
-                    ResolveMethod(LayerMetadata, setInt32, libgui, "_ZN7android13LayerMetadata8setInt32Eji");
-                } else if (14 <= systemVersion) {
-                    ResolveMethod(LayerMetadata, Constructor, libgui, "_ZN7android3gui13LayerMetadataC2Ev");
-                }
-
-                ResolveMethod(SurfaceComposerClient, Constructor, libgui, "_ZN7android21SurfaceComposerClientC2Ev");
-
-                // Select the correct CreateSurface API based on Android version
-                if (5 <= systemVersion && 7 >= systemVersion) {
-                    // Android 5-7
-                    ResolveMethod(SurfaceComposerClient, CreateSurface, libgui, "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8Ejjij");
-                } else if (8 == systemVersion) {
-                    // Android 8
-                    ResolveMethod(SurfaceComposerClient, CreateSurface_and8, libgui, "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8EjjijPNS_14SurfaceControlEjj");
-                } else if (9 == systemVersion) {
-                    // Android 9
-                    ResolveMethod(SurfaceComposerClient, CreateSurface_and9, libgui, "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8EjjijPNS_14SurfaceControlEii");
-                } else if (10 == systemVersion) {
-                    // Android 10
-                    ResolveMethod(SurfaceComposerClient, CreateSurface, libgui, "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8EjjijPNS_14SurfaceControlENS_13LayerMetadataE");
-                } else if (11 == systemVersion) {
-                    // Android 11
-                    ResolveMethod(SurfaceComposerClient, CreateSurface, libgui, "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8EjjijPNS_14SurfaceControlENS_13LayerMetadataEPj");
-                } else if (12 <= systemVersion && 13 >= systemVersion) {
-                    // Android 12-13
-                    ResolveMethod(SurfaceComposerClient, CreateSurface, libgui, "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8EjjijRKNS_2spINS_7IBinderEEENS_13LayerMetadataEPj");
-                } else if (14 <= systemVersion) {
-                    // Android 14+
-                    ResolveMethod(SurfaceComposerClient, CreateSurface, libgui, "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8EjjiiRKNS_2spINS_7IBinderEEENS_3gui13LayerMetadataEPj");
-                }
-                
-                // MirrorSurface method - Android 11+
-                if (11 <= systemVersion) {
-                    ResolveMethod(SurfaceComposerClient, MirrorSurface, libgui, "_ZN7android21SurfaceComposerClient13mirrorSurfaceEPNS_14SurfaceControlE");
-                }
-                
-                // Display related methods - version specific selection
-                if (5 <= systemVersion && 9 >= systemVersion) {
-                    // Android 5-9 uses GetBuiltInDisplay
-                    ResolveMethod(SurfaceComposerClient, GetBuiltInDisplay, libgui, "_ZN7android21SurfaceComposerClient17getBuiltInDisplayEi");
-                }
-                if (10 <= systemVersion && 13 >= systemVersion) {
-                    // Android 10-13 uses GetInternalDisplayToken
-                    ResolveMethod(SurfaceComposerClient, GetInternalDisplayToken, libgui, "_ZN7android21SurfaceComposerClient23getInternalDisplayTokenEv");
-                }
-                if (10 <= systemVersion) {
-                    // Android 10+ uses GetPhysicalDisplayIds
-                    ResolveMethod(SurfaceComposerClient, GetPhysicalDisplayIds, libgui, "_ZN7android21SurfaceComposerClient21getPhysicalDisplayIdsEv");
-                }
-                if (12 <= systemVersion) {
-                    // Android 12+ uses GetPhysicalDisplayToken
-                    ResolveMethod(SurfaceComposerClient, GetPhysicalDisplayToken, libgui, "_ZN7android21SurfaceComposerClient23getPhysicalDisplayTokenENS_17PhysicalDisplayIdE");
-                }
-                
-                // Display state and info retrieval methods
-                if (5 <= systemVersion && 11 >= systemVersion) {
-                    // Android 5-11 uses GetDisplayInfo
-                    ResolveMethod(SurfaceComposerClient, GetDisplayInfo, libgui, "_ZN7android21SurfaceComposerClient14getDisplayInfoERKNS_2spINS_7IBinderEEEPNS_11DisplayInfoE");
-                }
-                if (11 <= systemVersion) {
-                    // Android 11+ uses GetDisplayState
-                    ResolveMethod(SurfaceComposerClient, GetDisplayState, libgui, "_ZN7android21SurfaceComposerClient15getDisplayStateERKNS_2spINS_7IBinderEEEPNS_2ui12DisplayStateE");
-                }
-
-                // GlobalTransaction methods - Android 5-8 only
-                if (5 <= systemVersion && 8 >= systemVersion) {
-                    ResolveMethod(SurfaceComposerClient, OpenGlobalTransaction, libgui, "_ZN7android21SurfaceComposerClient21openGlobalTransactionEv");
-                    ResolveMethod(SurfaceComposerClient, CloseGlobalTransaction, libgui, "_ZN7android21SurfaceComposerClient22closeGlobalTransactionEb");
-                }
-
-                // Transaction related methods - Android 9+
-                if (12 <= systemVersion) {
-                    ResolveMethod(SurfaceComposerClient__Transaction, Constructor, libgui, "_ZN7android21SurfaceComposerClient11TransactionC2Ev");
-                }
-                if (9 <= systemVersion) {
-                    ResolveMethod(SurfaceComposerClient__Transaction, SetLayer, libgui, "_ZN7android21SurfaceComposerClient11Transaction8setLayerERKNS_2spINS_14SurfaceControlEEEi");
-                    ResolveMethod(SurfaceComposerClient__Transaction, Show, libgui, "_ZN7android21SurfaceComposerClient11Transaction4showERKNS_2spINS_14SurfaceControlEEE");
-                    ResolveMethod(SurfaceComposerClient__Transaction, Hide, libgui, "_ZN7android21SurfaceComposerClient11Transaction4hideERKNS_2spINS_14SurfaceControlEEE");
-                }
-                if (12 <= systemVersion) {
-                    ResolveMethod(SurfaceComposerClient__Transaction, SetTrustedOverlay, libgui, "_ZN7android21SurfaceComposerClient11Transaction17setTrustedOverlayERKNS_2spINS_14SurfaceControlEEEb");
-                    ResolveMethod(SurfaceComposerClient__Transaction, Reparent, libgui, "_ZN7android21SurfaceComposerClient11Transaction8reparentERKNS_2spINS_14SurfaceControlEEES6_");
-                }
-                if (9 <= systemVersion) {
-                    ResolveMethod(SurfaceComposerClient__Transaction, SetMatrix, libgui, "_ZN7android21SurfaceComposerClient11Transaction9setMatrixERKNS_2spINS_14SurfaceControlEEEffff");
-                }
-                if (5 <= systemVersion) {
-                    ResolveMethod(SurfaceComposerClient__Transaction, SetPosition, libgui, "_ZN7android21SurfaceComposerClient11Transaction11setPositionERKNS_2spINS_14SurfaceControlEEEff");
-                }
-                if (13 <= systemVersion) {
-                    ResolveMethod(SurfaceComposerClient__Transaction, SetLayerStack, libgui, "_ZN7android21SurfaceComposerClient11Transaction13setLayerStackERKNS_2spINS_14SurfaceControlEEENS_2ui10LayerStackE");
-                }
-                
-                // Transaction Apply method - version specific selection
-                if (9 <= systemVersion && 12 >= systemVersion) {
-                    // Android 9-12 uses two-parameter version
-                    ResolveMethod(SurfaceComposerClient__Transaction, Apply, libgui, "_ZN7android21SurfaceComposerClient11Transaction5applyEb");
-                }
-                if (13 <= systemVersion) {
-                    // Android 13+ uses three-parameter version
-                    ResolveMethod(SurfaceComposerClient__Transaction, Apply, libgui, "_ZN7android21SurfaceComposerClient11Transaction5applyEbb");
-                }
-
-                // SurfaceControl related methods
-                if (5 <= systemVersion) {
-                    ResolveMethod(SurfaceControl, Validate, libgui, "_ZNK7android14SurfaceControl8validateEv");
-                }
-                
-                // SurfaceControl GetSurface method - version specific selection
-                if (5 <= systemVersion && 11 >= systemVersion) {
-                    // Android 5-11 uses const version
-                    ResolveMethod(SurfaceControl, GetSurface, libgui, "_ZNK7android14SurfaceControl10getSurfaceEv");
-                }
-                if (12 <= systemVersion) {
-                    // Android 12+ uses non-const version
-                    ResolveMethod(SurfaceControl, GetSurface, libgui, "_ZN7android14SurfaceControl10getSurfaceEv");
-                }
-                
-                // DisConnect method - version specific selection
-                if (5 <= systemVersion && 6 >= systemVersion) {
-                    // Android 5-6 uses Surface::disconnect
-                    ResolveMethod(Surface, DisConnect, libgui, "_ZN7android7Surface10disconnectEi");
-                }
-                if (7 <= systemVersion) {
-                    // Android 7+ uses SurfaceControl::disconnect
-                    ResolveMethod(SurfaceControl, DisConnect, libgui, "_ZN7android14SurfaceControl10disconnectEv");
-                }
-                
-                // SetLayer method - version specific selection
-                if (5 == systemVersion || 8 == systemVersion) {
-                    // Android 5 and 8+ use int version
-                    ResolveMethod(SurfaceControl, SetLayer, libgui, "_ZN7android14SurfaceControl8setLayerEi");
-                }
-                if (6 <= systemVersion && 7 >= systemVersion) {
-                    // Android 6-7 use uint version
-                    ResolveMethod(SurfaceControl, SetLayer, libgui, "_ZN7android14SurfaceControl8setLayerEj");
-                }
-
-                symbolMethod.Close(libutils);
-                symbolMethod.Close(libgui);
-            }
-
-            static const Functionals &GetInstance(const SymbolMethod &symbolMethod = {.Open = dlopen, .Find = dlsym, .Close = dlclose}) {
-                static Functionals functionals(symbolMethod);
-                return functionals;
-            }
+            inline static ApiTable Api;
         };
 
         struct String8
         {
-            char data[1024];
-
-            String8(const char *const string)
+            struct ApiTable
             {
-                Functionals::GetInstance().String8__Constructor(data, string);
-            }
+                void *Constructor;
+                void *Destructor;
+            };
 
-            ~String8()
-            {
-                Functionals::GetInstance().String8__Destructor(data);
-            }
-
-            operator void *()
-            {
-                return reinterpret_cast<void *>(data);
-            }
+            inline static ApiTable Api;
         };
+    } // namespace libutils
 
-        struct LayerMetadata {
-            char data[1024];
-
-            LayerMetadata() {
-                if (9 < Functionals::GetInstance().systemVersion) {
-                    Functionals::GetInstance().LayerMetadata__Constructor(data);
-                }
-            }
-            
-            void setInt32(uint32_t key, int32_t value) {
-                Functionals::GetInstance().LayerMetadata__setInt32(data, key, value);            
-            }
-            
-            operator void *() {
-                if (9 < Functionals::GetInstance().systemVersion)
-                    return reinterpret_cast<void *>(data);
-                else
-                    return nullptr;
-            }
-        };
-
-        struct Surface {
-        };
-
-        struct SurfaceControl {
-            void *data;
-
-            SurfaceControl() : data(nullptr) {}
-            SurfaceControl(void *data) : data(data) {}
-
-            int32_t Validate() {
-                if (nullptr == data)
-                    return 0;
-
-                return Functionals::GetInstance().SurfaceControl__Validate(data);
-            }
-
-            Surface *GetSurface() {
-                if (nullptr == data)
-                    return nullptr;
-
-                auto result = Functionals::GetInstance().SurfaceControl__GetSurface(data);
-
-                return reinterpret_cast<Surface *>(reinterpret_cast<size_t>(result.pointer) + sizeof(std::max_align_t) / 2);
-            }
-
-            void DisConnect() {
-                if (nullptr == data)
-                    return;
-
-                Functionals::GetInstance().SurfaceControl__DisConnect(data);
-            }
-
-            void SetLayer(int32_t z) {
-                if (nullptr == data)
-                    return;
-
-                Functionals::GetInstance().SurfaceControl__SetLayer(data, z);
-            }
-
-            void DestroySurface(Surface *surface) {
-                if (nullptr == data || nullptr == surface)
-                    return;
-
-                Functionals::GetInstance().RefBase__DecStrong(reinterpret_cast<Surface *>(reinterpret_cast<size_t>(surface) - sizeof(std::max_align_t) / 2), this);
-                DisConnect();
-                Functionals::GetInstance().RefBase__DecStrong(data, this);
-            }
-        };
-
-        struct SurfaceComposerClientTransaction {
-            char data[1024];
-
-            SurfaceComposerClientTransaction() {
-                Functionals::GetInstance().SurfaceComposerClient__Transaction__Constructor(data);
-            }
-
-            void *SetLayer(StrongPointer<void> &surfaceControl, int32_t z) {
-                return Functionals::GetInstance().SurfaceComposerClient__Transaction__SetLayer(data, surfaceControl, z);
-            }
-
-            void *SetTrustedOverlay(StrongPointer<void> &surfaceControl, bool isTrustedOverlay) {
-                return Functionals::GetInstance().SurfaceComposerClient__Transaction__SetTrustedOverlay(data, surfaceControl, isTrustedOverlay);
-            }
-
-            void *SetLayerStack(StrongPointer<void> &surfaceControl, uint32_t layerStack) {
-                return Functionals::GetInstance().SurfaceComposerClient__Transaction__SetLayerStack(data, surfaceControl, layerStack);
-            }
-
-            void Show(StrongPointer<void> &surfaceControl) {
-                Functionals::GetInstance().SurfaceComposerClient__Transaction__Show(data, surfaceControl);
-            }
-
-            void Hide(StrongPointer<void> &surfaceControl) {
-                Functionals::GetInstance().SurfaceComposerClient__Transaction__Hide(data, surfaceControl);
-            }
-
-            void Reparent(StrongPointer<void> &surfaceControl, StrongPointer<void> &newParentHandle) {
-                Functionals::GetInstance().SurfaceComposerClient__Transaction__Reparent(data, surfaceControl, newParentHandle);
-            }
-
-            void *SetMatrix(StrongPointer<void> &surfaceControl, float dsdx, float dtdx, float dtdy, float dsdy) {
-                return Functionals::GetInstance().SurfaceComposerClient__Transaction__SetMatrix(data, surfaceControl, dsdx, dtdx, dtdy, dsdy);
-            }
-
-            void SetPosition(StrongPointer<void> &surfaceControl, float x, float y) {
-                Functionals::GetInstance().SurfaceComposerClient__Transaction__SetPosition(data, surfaceControl, x, y);
-            }
-
-            int32_t Apply(bool synchronous, bool oneWay) {
-                if (12 >= Functionals::GetInstance().systemVersion)
-                    return reinterpret_cast<int32_t (*)(void *, bool)>(Functionals::GetInstance().SurfaceComposerClient__Transaction__Apply)(data, synchronous);
-                else
-                    return Functionals::GetInstance().SurfaceComposerClient__Transaction__Apply(data, synchronous, oneWay);
-            }
-        };
-
-        struct SurfaceComposerClient {
-            char data[1024];
-
-            SurfaceComposerClient() {
-                Functionals::GetInstance().SurfaceComposerClient__Constructor(data);
-                Functionals::GetInstance().RefBase__IncStrong(data, this);
-            }
-
-            SurfaceControl CreateSurface(const char *name, int32_t width, int32_t height, uint32_t windowFlags = 0, bool skipScrenshot = false) {
-                static void *parentHandle = nullptr;
-                parentHandle = nullptr;
-                
-                String8 windowName(name);
-                int32_t pixelFormat = 1; // RGBA_8888
-                LayerMetadata layerMetadata{};
-                auto systemVersion = Functionals::GetInstance().systemVersion;
-
-                StrongPointer<void> result{};
-                
-                switch (systemVersion) {
-                case 5:
-                case 6:
-                case 7:
-                {
-                    result = Functionals::GetInstance().SurfaceComposerClient__CreateSurface(data, windowName, width, height, pixelFormat, windowFlags, parentHandle, layerMetadata, nullptr);
-                    break;
-                }
-                case 8:
-                {
-                    uint32_t windowType = 0;
-                    uint32_t ownerUid = 0;
-                    if (skipScrenshot) {
-                        windowType = 441731;
-                    }
-                    result = Functionals::GetInstance().SurfaceComposerClient__CreateSurface_and8(data, windowName, width, height, pixelFormat, windowFlags, parentHandle, windowType, ownerUid);
-                    break;
-                }
-                case 9:
-                {
-                    int32_t windowType = -1;
-                    int32_t ownerUid = -1;
-                    if (skipScrenshot) {
-                        windowType = 441731;
-                    }
-                    result = Functionals::GetInstance().SurfaceComposerClient__CreateSurface_and9(data, windowName, width, height, pixelFormat, windowFlags, parentHandle, windowType, ownerUid);
-                    break;
-                }
-                case 10:
-                {
-                    if (skipScrenshot) {
-                        layerMetadata.setInt32(2u, 441731);
-                    }
-                    result = Functionals::GetInstance().SurfaceComposerClient__CreateSurface(data, windowName, width, height, pixelFormat, windowFlags, parentHandle, layerMetadata, nullptr);
-                    break;
-                }
-                case 11:
-                {
-                    if (skipScrenshot) {
-                        layerMetadata.setInt32(2u, 441731);
-                    }
-                    result = Functionals::GetInstance().SurfaceComposerClient__CreateSurface(data, windowName, width, height, pixelFormat, windowFlags, parentHandle, layerMetadata, nullptr);
-                    break;
-                }
-                case 12:
-                case 13:
-                {
-                    if (skipScrenshot) {
-                        windowFlags |= 0x40; // eSkipScreenshot
-                    }
-                    result = Functionals::GetInstance().SurfaceComposerClient__CreateSurface(data, windowName, width, height, pixelFormat, windowFlags, &parentHandle, layerMetadata, nullptr);
-                    break;
-                }
-                default: // Android 14+
-                {
-                    if (skipScrenshot) {
-                        windowFlags |= 0x40; // eSkipScreenshot
-                    }
-                    result = Functionals::GetInstance().SurfaceComposerClient__CreateSurface(data, windowName, width, height, pixelFormat, windowFlags, &parentHandle, layerMetadata, nullptr);
-                    break;
-                }
-                }
-
-                // Check if Surface creation was successful
-                if (nullptr == result.get()) {
-                    SURFACE_LOG_ERROR("Failed to create surface: %s", name);
-                    return {};
-                }
-
-                // Apply permission fixes
-                if (12 <= systemVersion) {
-                    // Android 12+: Use Transaction mechanism to set trusted overlay and highest layer
-                    static SurfaceComposerClientTransaction transaction;
-                    transaction.SetTrustedOverlay(result, true);
-                    transaction.SetLayer(result, INT_MAX);
-                    auto applyResult = transaction.Apply(false, true);
-                } else if (8 >= systemVersion) {
-                    // Android 8 and below: Use global transaction to set layer
-                    OpenGlobalTransaction();
-                    SurfaceControl{result.get()}.SetLayer(INT_MAX);
-                    CloseGlobalTransaction(false);
-                }
-
-                return {result.get()};
-            }
-
-            bool GetDisplayInfo(ui::DisplayState *displayInfo) {
-                static StrongPointer<void> defaultDisplay;
-
-                if (nullptr == defaultDisplay.get()) {
-                    if (9 >= Functionals::GetInstance().systemVersion) { // Android 9 and below
-                        defaultDisplay = Functionals::GetInstance().SurfaceComposerClient__GetBuiltInDisplay(ui::DisplayType::DisplayIdMain);
-                    } else {
-                        if (14 > Functionals::GetInstance().systemVersion) { // Android 10-13
-                            defaultDisplay = Functionals::GetInstance().SurfaceComposerClient__GetInternalDisplayToken();
-                        } else { // Android 14 and above
-                            auto displayIds = Functionals::GetInstance().SurfaceComposerClient__GetPhysicalDisplayIds();
-                            if (displayIds.empty())
-                                return false;
-
-                            defaultDisplay = Functionals::GetInstance().SurfaceComposerClient__GetPhysicalDisplayToken(displayIds[0]);
-                        }
-                    }
-                }
-
-                if (nullptr == defaultDisplay.get())
-                    return false;
-
-                if (11 <= Functionals::GetInstance().systemVersion) { // Android 11 and above
-                    return 0 == Functionals::GetInstance().SurfaceComposerClient__GetDisplayState(defaultDisplay, displayInfo);
-                } else { // Android 10 and below
-                    ui::DisplayInfo realDisplayInfo{};
-                    if (0 != Functionals::GetInstance().SurfaceComposerClient__GetDisplayInfo(defaultDisplay, &realDisplayInfo))
-                        return false;
-
-                    displayInfo->layerStackSpaceRect.width = realDisplayInfo.w;
-                    displayInfo->layerStackSpaceRect.height = realDisplayInfo.h;
-                    displayInfo->orientation = static_cast<ui::Rotation>(realDisplayInfo.orientation);
-
-                    return true;
-                }
-            }
-
-            void OpenGlobalTransaction() {
-                Functionals::GetInstance().SurfaceComposerClient__OpenGlobalTransaction();
-            }
-
-            void CloseGlobalTransaction(bool synchronous) {
-                Functionals::GetInstance().SurfaceComposerClient__CloseGlobalTransaction(synchronous);
-            }
-
-            SurfaceControl MirrorSurface(SurfaceControl &surface, uint32_t layerStack) {
-                using mirror_surfaces_t = std::pair<void *, void *>;
-                constexpr auto MirrorSurfacesDeleter = [](mirror_surfaces_t *pair) {
-                    SurfaceControl fakeSurface;
-
-                    // Clean up mirror surface
-                    if (pair->first) {
-                        Functionals::GetInstance().SurfaceControl__DisConnect(pair->first);
-                        Functionals::GetInstance().RefBase__DecStrong(pair->first, fakeSurface.data);
-                    }
-
-                    // Clean up mirror root surface
-                    if (pair->second) {
-                        Functionals::GetInstance().SurfaceControl__DisConnect(pair->second);
-                        Functionals::GetInstance().RefBase__DecStrong(pair->second, fakeSurface.data);
-                    }
-
-                    delete pair;
-                };
-
-                using mirror_surfaces_proxy_t = std::unique_ptr<mirror_surfaces_t, decltype(MirrorSurfacesDeleter)>;
-
-                if (13 > Functionals::GetInstance().systemVersion) {
-                    return {};
-                }
-
-                auto mirrorSurface = Functionals::GetInstance().SurfaceComposerClient__MirrorSurface(data, surface.data);
-                if (nullptr == mirrorSurface.get()) {
-                    return {};
-                }
-
-                // Get display dimensions
-                int32_t width = -1, height = -1;
-                while (-1 == width || -1 == height) {
-                    ui::DisplayState displayInfo{};
-                    if (!GetDisplayInfo(&displayInfo))
-                        break;
-
-                    width = displayInfo.layerStackSpaceRect.width;
-                    height = displayInfo.layerStackSpaceRect.height;
-                    break;
-                }
-
-                SURFACE_LOG_INFO("Mirror surface size: %d x %d", width, height);
-
-                // Create mirror root surface
-                auto mirrorRootName = "MirrorRoot@" + std::to_string(layerStack);
-                auto mirrorRootSurface = CreateSurface(mirrorRootName.c_str(), width, height, 0x00004000);
-                if (!mirrorRootSurface.data) {
-                    return {};
-                }
-
-                // Set mirror root surface properties
-                static SurfaceComposerClientTransaction transaction;
-                static std::vector<mirror_surfaces_proxy_t> mirrorSurfaces;
-                
-                StrongPointer<void> mirrorRootPtr{mirrorRootSurface.data};
-                StrongPointer<void> mirrorPtr{mirrorSurface.get()};
-                
-                transaction.SetLayer(mirrorRootPtr, INT_MAX);
-                transaction.SetLayerStack(mirrorRootPtr, layerStack);
-                transaction.Apply(false, true);
-
-                // Set mirror surface properties
-                transaction.SetLayerStack(mirrorPtr, layerStack);
-                transaction.Show(mirrorPtr);
-                transaction.Reparent(mirrorPtr, mirrorRootPtr);
-                transaction.Apply(false, true);
-
-                // Add mirror surface pair to management container for proper cleanup
-                mirrorSurfaces.emplace_back(
-                    new mirror_surfaces_t{mirrorSurface.get(), mirrorRootSurface.data}, 
-                    MirrorSurfacesDeleter
-                );
-
-                return {mirrorSurface.get()};
-            }
-
-            void ZoomSurface(SurfaceControl &surface, float scaleX, float scaleY, uint32_t orientation, bool offset = false) {
-                if (nullptr == surface.data)
-                    return;
-
-                static SurfaceComposerClientTransaction transaction;
-                StrongPointer<void> surfacePtr{surface.data};
-                
-                // Use SetMatrix to apply scaling transformation
-                // SetMatrix parameters: dsdx, dtdx, dtdy, dsdy
-                // For scaling: dsdx=scaleX, dtdx=0, dtdy=0, dsdy=scaleY
-                if (14 <= Functionals::GetInstance().systemVersion && offset) {
-                    float dsdx, dtdx, dtdy, dsdy;
-                    switch (orientation) {
-                        case 0:
-                            dsdx = scaleX;
-                            dtdx = 0.0f;
-                            dtdy = 0.0f;
-                            dsdy = scaleY;
-                            break;
-                        case 1:
-                            dsdx = 0.0f;
-                            dtdx = scaleY;
-                            dtdy = -scaleX;
-                            dsdy = 0.0f;
-                            break;
-                        case 2:
-                            dsdx = -scaleX;
-                            dtdx = 0.0f;
-                            dtdy = 0.0f;
-                            dsdy = -scaleY;
-                            break;
-                        case 3:
-                            dsdx = 0.0f;
-                            dtdx = -scaleY;
-                            dtdy = scaleX;
-                            dsdy = 0.0f;
-                            break;
-                    }
-                    transaction.SetMatrix(surfacePtr, dsdx, dtdx, dtdy, dsdy);
-                    SURFACE_LOG_DEBUG("ZoomSurface called with dsdx: %f, dtdx: %f, dtdy: %f, dsdy: %f", dsdx, dtdx, dtdy, dsdy);
-                } else {
-                    transaction.SetMatrix(surfacePtr, scaleX, 0, 0, scaleY);
-                    SURFACE_LOG_DEBUG("ZoomSurface called with scaleX: %f, scaleY: %f", scaleX, scaleY);
-                }
-                transaction.Apply(false, true);
-            }
-        };
-
-        struct DumpDisplayInfo
+    namespace libgui
+    {
+        struct LayerMetadata
         {
-            std::string uniqueId;
-            uint32_t currentLayerStack;
-            int32_t orientation = 0;
-            std::string type;  // 新增 type 字段
-            struct
+            struct ApiTable
             {
-                int32_t left;
-                int32_t top;
-                int32_t right;
-                int32_t bottom;
-            } currentLayerStackRect;
+                void *Constructor;
+                void *SetInt32;
+            };
 
-            static DumpDisplayInfo MakeFromRawDumpInfo(const std::string_view &uniqueId, const std::string_view &currentLayerStack, const std::string_view &currentLayerStackRect, const std::string_view &orientation = "", const std::string_view &type = "")
+            inline static ApiTable Api;
+        };
+
+        struct SurfaceComposerClient
+        {
+            struct Transaction;
+
+            struct ApiTable
             {
-                DumpDisplayInfo result;
+                void *Constructor;
+                // ONE slot carrying TWO createSurface signatures, gated by version. The parameter LIST
+                // is identical from 14 to 17+, but 17 passes `metadata` by const ref instead of by
+                // value, which mangles to a different symbol; the two descriptor ranges are disjoint
+                // ({14,16} vs {17,UINT_MAX}), so only one of them can ever fill this slot on a device.
+                void *CreateSurface;           // Android 14~16: createSurface(..., LayerMetadata metadata, ...)          [dispatch: VERSION]
+                                               // Android 17+  : createSurface(..., const LayerMetadata& metadata, ...)   [dispatch: VERSION]
+                // ONE slot carrying TWO mirrorSurface signatures, exactly like CreateSurface above: the
+                // descriptor ranges are disjoint ({11,16} vs {17,UINT_MAX}), so only one of them can ever
+                // fill it. NOTE the 1-arg entry alone IS optional, because 16 QPR can export BOTH it and
+                // the 2-arg overload below -- that is a PROBE, not a version split, hence the extra slot.
+                void *MirrorSurface;           // Android 11~16 non-QPR: mirrorSurface(SurfaceControl*)                                                              [dispatch: probed]
+                                               // Android 17+          : mirrorSurface(SurfaceControl*, SurfaceControl* stopAt, SurfaceControl* cropBy)              [dispatch: VERSION]
+                void *MirrorSurfaceWithStopAt; // Android 16 QPR only  : mirrorSurface(SurfaceControl*, SurfaceControl* stopAt)                                      [dispatch: probed]
+                void *GetInternalDisplayToken;
+                void *GetBuiltInDisplay;
+                void *GetDisplayState;
+                void *GetDisplayInfo;
+                void *GetPhysicalDisplayIds;
+                void *GetPhysicalDisplayToken;
 
-                result.uniqueId = std::string{uniqueId.begin(), uniqueId.end()};
-                result.currentLayerStack = static_cast<uint32_t>(std::stoul(std::string{currentLayerStack.begin(), currentLayerStack.end()}));
-                result.orientation = orientation.empty() ? 0 : std::stoi(std::string{orientation.begin(), orientation.end()});
-                result.type = std::string{type.begin(), type.end()};  // 设置 type 字段
+                void *OpenGlobalTransaction;
+                void *CloseGlobalTransaction;
+            };
 
-                auto leftPos = currentLayerStackRect.find("(") + 1;
-                auto topPos = currentLayerStackRect.find(", ", leftPos);
-                auto rightPos = currentLayerStackRect.find(" - ", topPos + 2);
-                auto bottomPos = currentLayerStackRect.find(", ", rightPos + 3);
-                auto endPos = currentLayerStackRect.find(")", bottomPos + 2);
+            inline static ApiTable Api;
+        };
 
-                // Don't check it, even though it might cause a crash.
-                result.currentLayerStackRect.left = std::stoi(std::string{currentLayerStackRect.begin() + leftPos, currentLayerStackRect.begin() + topPos});
-                result.currentLayerStackRect.top = std::stoi(std::string{currentLayerStackRect.begin() + topPos + 2, currentLayerStackRect.begin() + rightPos});
-                result.currentLayerStackRect.right = std::stoi(std::string{currentLayerStackRect.begin() + rightPos + 3, currentLayerStackRect.begin() + bottomPos});
-                result.currentLayerStackRect.bottom = std::stoi(std::string{currentLayerStackRect.begin() + bottomPos + 2, currentLayerStackRect.begin() + endPos});
+        struct SurfaceComposerClient::Transaction
+        {
+            struct ApiTable
+            {
+                void *CopyConstructor;
+                void *Constructor;
+                void *SetLayer;
+                void *SetTrustedOverlay;
+                void *SetLayerStack;
+                void *Show;
+                void *Hide;
+                void *Reparent;
+                void *SetMatrix;
+                void *SetPosition;
+                void *SetInputWindowInfo;
+                void *Apply;
+            };
+
+            inline static ApiTable Api;
+        };
+
+        struct SurfaceControl
+        {
+            struct ApiTable
+            {
+                void *GetSurface;
+                void *DisConnect;
+                void *GetParentingLayer;
+
+                void *SetLayer;
+            };
+
+            inline static ApiTable Api;
+        };
+
+        struct Surface
+        {
+            struct ApiTable
+            {
+                void *DisConnect;
+            };
+
+            inline static ApiTable Api;
+        };
+    } // namespace libgui
+} // namespace android::anative_window_creator::detail::apis
+
+namespace android::anative_window_creator::detail::compat
+{
+    constexpr size_t SupportedMinVersion = 5;
+
+    template <size_t length>
+    struct ApiInvokeDescriptor
+    {
+        size_t api;
+        size_t version;
+
+        consteval size_t DataHash(const std::string_view &data) const
+        {
+            constexpr size_t fnvOffsetBasis = 0x811C9DC5ull;
+            constexpr size_t fnvPrime = 0x1000193ull;
+            size_t hash = fnvOffsetBasis;
+
+            for (size_t i = 0; i < data.size(); ++i)
+            {
+                hash ^= static_cast<size_t>(data[i]);
+                hash *= fnvPrime;
+            }
+
+            return hash;
+        }
+
+        consteval bool operator==(const char *rhs) const
+        {
+            return api == DataHash(rhs);
+        }
+
+        consteval ApiInvokeDescriptor(const char (&apiInvokeName)[length])
+        {
+            const std::string_view apiInvokeNameView{apiInvokeName};
+            const auto invokeNameDelimiter = apiInvokeNameView.find("@");
+
+            if (std::string_view::npos == invokeNameDelimiter)
+            {
+                api = DataHash(apiInvokeName);
+                version = SupportedMinVersion;
+            }
+            else
+            {
+                if ('v' != apiInvokeNameView[invokeNameDelimiter + 1])
+                    throw std::invalid_argument("Invalid version string, must start with 'v'");
+
+                const auto invokeName = apiInvokeNameView.substr(0, invokeNameDelimiter);
+                const auto invokeVersion = apiInvokeNameView.substr(invokeNameDelimiter + 2);
+
+                api = DataHash(invokeName);
+
+                version = 0;
+                for (char c : invokeVersion)
+                {
+                    if (c < '0' || c > '9')
+                        throw std::invalid_argument("Invalid version string, must be digits only");
+
+                    version = version * 10 + (c - '0');
+                }
+            }
+        }
+    };
+
+    template <ApiInvokeDescriptor descriptor>
+    constexpr auto ApiInvoker()
+    {
+        // libutils
+        if constexpr ("RefBase::IncStrong" == descriptor)
+            return reinterpret_cast<types::apis::libutils::generic::RefBase__IncStrong>(apis::libutils::RefBase::Api.IncStrong);
+        if constexpr ("RefBase::DecStrong" == descriptor)
+            return reinterpret_cast<types::apis::libutils::generic::RefBase__DecStrong>(apis::libutils::RefBase::Api.DecStrong);
+
+        if constexpr ("String8::Constructor" == descriptor)
+            return reinterpret_cast<types::apis::libutils::generic::String8__Constructor>(apis::libutils::String8::Api.Constructor);
+        if constexpr ("String8::Destructor" == descriptor)
+            return reinterpret_cast<types::apis::libutils::generic::String8__Destructor>(apis::libutils::String8::Api.Destructor);
+
+        // libgui
+        if constexpr ("LayerMetadata::Constructor" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::LayerMetadata__Constructor>(apis::libgui::LayerMetadata::Api.Constructor);
+        if constexpr ("LayerMetadata::SetInt32" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::LayerMetadata__SetInt32>(apis::libgui::LayerMetadata::Api.SetInt32);
+
+        if constexpr ("SurfaceControl::GetSurface" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceControl__GetSurface>(apis::libgui::SurfaceControl::Api.GetSurface);
+        if constexpr ("SurfaceControl::DisConnect" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceControl__DisConnect>(apis::libgui::SurfaceControl::Api.DisConnect);
+        if constexpr ("SurfaceControl::GetParentingLayer" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceControl__GetParentingLayer>(apis::libgui::SurfaceControl::Api.GetParentingLayer);
+        if constexpr ("SurfaceControl::SetLayer" == descriptor)
+            return reinterpret_cast<types::apis::libgui::v5_v7::SurfaceControl__SetLayer>(apis::libgui::SurfaceControl::Api.SetLayer);
+
+        if constexpr ("Surface::DisConnect" == descriptor)
+            return reinterpret_cast<types::apis::libgui::v5_v7::Surface__DisConnect>(apis::libgui::Surface::Api.DisConnect);
+
+        if constexpr ("SurfaceComposerClient::Transaction::Constructor" == descriptor)
+        {
+            if constexpr (12 > descriptor.version)
+                return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__Transaction__CopyConstructor>(apis::libgui::SurfaceComposerClient::Transaction::Api.CopyConstructor);
+            else
+                return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__Transaction__Constructor>(apis::libgui::SurfaceComposerClient::Transaction::Api.Constructor);
+        }
+        if constexpr ("SurfaceComposerClient::Transaction::SetLayer" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__Transaction__SetLayer>(apis::libgui::SurfaceComposerClient::Transaction::Api.SetLayer);
+        if constexpr ("SurfaceComposerClient::Transaction::SetLayerStack" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__Transaction__SetLayerStack>(apis::libgui::SurfaceComposerClient::Transaction::Api.SetLayerStack);
+        if constexpr ("SurfaceComposerClient::Transaction::SetTrustedOverlay" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__Transaction__SetTrustedOverlay>(apis::libgui::SurfaceComposerClient::Transaction::Api.SetTrustedOverlay);
+        if constexpr ("SurfaceComposerClient::Transaction::Show" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__Transaction__Show>(apis::libgui::SurfaceComposerClient::Transaction::Api.Show);
+        if constexpr ("SurfaceComposerClient::Transaction::Hide" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__Transaction__Hide>(apis::libgui::SurfaceComposerClient::Transaction::Api.Hide);
+        if constexpr ("SurfaceComposerClient::Transaction::Reparent" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__Transaction__Reparent>(apis::libgui::SurfaceComposerClient::Transaction::Api.Reparent);
+        if constexpr ("SurfaceComposerClient::Transaction::SetMatrix" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__Transaction__SetMatrix>(apis::libgui::SurfaceComposerClient::Transaction::Api.SetMatrix);
+        if constexpr ("SurfaceComposerClient::Transaction::SetPosition" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__Transaction__SetPosition>(apis::libgui::SurfaceComposerClient::Transaction::Api.SetPosition);
+        if constexpr ("SurfaceComposerClient::Transaction::SetInputWindowInfo" == descriptor)
+        {
+            if constexpr (10 <= descriptor.version && 12 >= descriptor.version)
+                return reinterpret_cast<types::apis::libgui::v10_v12::SurfaceComposerClient__Transaction__SetInputWindowInfo>(apis::libgui::SurfaceComposerClient::Transaction::Api.SetInputWindowInfo);
+            else if constexpr (13 <= descriptor.version && 15 >= descriptor.version)
+                return reinterpret_cast<types::apis::libgui::v13_v15::SurfaceComposerClient__Transaction__SetInputWindowInfo>(apis::libgui::SurfaceComposerClient::Transaction::Api.SetInputWindowInfo);
+            else if constexpr (16 <= descriptor.version)
+                return reinterpret_cast<types::apis::libgui::v16_infinite::SurfaceComposerClient__Transaction__SetInputWindowInfo>(apis::libgui::SurfaceComposerClient::Transaction::Api.SetInputWindowInfo);
+        }
+        if constexpr ("SurfaceComposerClient::Transaction::Apply" == descriptor)
+        {
+            if constexpr (8 <= descriptor.version && 12 >= descriptor.version)
+                return reinterpret_cast<types::apis::libgui::v8_v12::SurfaceComposerClient__Transaction__Apply>(apis::libgui::SurfaceComposerClient::Transaction::Api.Apply);
+            else if constexpr (13 <= descriptor.version)
+                return reinterpret_cast<types::apis::libgui::v13_infinite::SurfaceComposerClient__Transaction__Apply>(apis::libgui::SurfaceComposerClient::Transaction::Api.Apply);
+        }
+
+        if constexpr ("SurfaceComposerClient::Constructor" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__Constructor>(apis::libgui::SurfaceComposerClient::Api.Constructor);
+        if constexpr ("SurfaceComposerClient::CreateSurface" == descriptor)
+        {
+            if constexpr (5 <= descriptor.version && 7 >= descriptor.version)
+                return reinterpret_cast<types::apis::libgui::v5_v7::SurfaceComposerClient__CreateSurface>(apis::libgui::SurfaceComposerClient::Api.CreateSurface);
+            else if constexpr (8 <= descriptor.version && 9 >= descriptor.version)
+                return reinterpret_cast<types::apis::libgui::v8_v9::SurfaceComposerClient__CreateSurface>(apis::libgui::SurfaceComposerClient::Api.CreateSurface);
+            else if constexpr (10 == descriptor.version)
+                return reinterpret_cast<types::apis::libgui::v10::SurfaceComposerClient__CreateSurface>(apis::libgui::SurfaceComposerClient::Api.CreateSurface);
+            else if constexpr (11 == descriptor.version)
+                return reinterpret_cast<types::apis::libgui::v11::SurfaceComposerClient__CreateSurface>(apis::libgui::SurfaceComposerClient::Api.CreateSurface);
+            else if constexpr (12 <= descriptor.version && 13 >= descriptor.version)
+                return reinterpret_cast<types::apis::libgui::v12_v13::SurfaceComposerClient__CreateSurface>(apis::libgui::SurfaceComposerClient::Api.CreateSurface);
+            // 17 rewrote `metadata` from by-value to by-const-ref, which mangles differently, so the
+            // descriptor range above now ENDS at 16 and 17+ gets its own symbol. Both casts happen to
+            // resolve to the very same function-pointer type (see the note in v17_infinite), but they
+            // MUST stay separate branches: they read from ONE shared Api.CreateSurface slot, and it is
+            // the version that decides which mangled name the resolve loop filled that slot with.
+            else if constexpr (14 <= descriptor.version && 16 >= descriptor.version)
+                return reinterpret_cast<types::apis::libgui::v14_v16::SurfaceComposerClient__CreateSurface>(apis::libgui::SurfaceComposerClient::Api.CreateSurface);
+            else if constexpr (17 <= descriptor.version)
+                return reinterpret_cast<types::apis::libgui::v17_infinite::SurfaceComposerClient__CreateSurface>(apis::libgui::SurfaceComposerClient::Api.CreateSurface);
+        }
+        // ONE descriptor name, TWO signatures, gated on descriptor.version exactly like
+        // "SurfaceComposerClient::CreateSurface" above -- they share a single ApiTable slot and the
+        // two descriptor ranges are disjoint, so the version is what picks the cast:
+        //   Android 11 ~ 16 non-QPR : mirrorSurface(SurfaceControl*)
+        //   Android 17+             : mirrorSurface(SurfaceControl*, SurfaceControl* stopAt = nullptr,
+        //                                           SurfaceControl* cropBy = nullptr)
+        // 17 removed both the 1-arg and the 2-arg overloads, so that three-argument symbol is the
+        // ONLY mirrorSurface a 17+ libgui.so can export -- there is nothing left to choose between,
+        // and the caller picks it from SystemVersion instead of probing a pointer. The "@v17" suffix
+        // at the call site is therefore mandatory, not decorative.
+        if constexpr ("SurfaceComposerClient::MirrorSurface" == descriptor)
+        {
+            if constexpr (17 <= descriptor.version)
+                return reinterpret_cast<types::apis::libgui::v17_infinite::SurfaceComposerClient__MirrorSurface>(apis::libgui::SurfaceComposerClient::Api.MirrorSurface);
+            else
+                return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__MirrorSurface>(apis::libgui::SurfaceComposerClient::Api.MirrorSurface);
+        }
+        // Android 16 QPR overload: mirrorSurface(SurfaceControl*, SurfaceControl* stopAt = nullptr)
+        // Still selected by probing, never by version: 16 base/s1/s2 and 16 QPR all report "16".
+        // See compat::SurfaceComposerClient::MirrorSurface().
+        if constexpr ("SurfaceComposerClient::MirrorSurfaceWithStopAt" == descriptor)
+            return reinterpret_cast<types::apis::libgui::v16_qpr_infinite::SurfaceComposerClient__MirrorSurface>(apis::libgui::SurfaceComposerClient::Api.MirrorSurfaceWithStopAt);
+
+        if constexpr ("SurfaceComposerClient::GetBuiltInDisplay" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__GetBuiltInDisplay__Static>(apis::libgui::SurfaceComposerClient::Api.GetBuiltInDisplay);
+        if constexpr ("SurfaceComposerClient::GetInternalDisplayToken" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__GetInternalDisplayToken__Static>(apis::libgui::SurfaceComposerClient::Api.GetInternalDisplayToken);
+        if constexpr ("SurfaceComposerClient::GetPhysicalDisplayIds" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__GetPhysicalDisplayIds__Static>(apis::libgui::SurfaceComposerClient::Api.GetPhysicalDisplayIds);
+        if constexpr ("SurfaceComposerClient::GetPhysicalDisplayToken" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__GetPhysicalDisplayToken__Static>(apis::libgui::SurfaceComposerClient::Api.GetPhysicalDisplayToken);
+        if constexpr ("SurfaceComposerClient::GetDisplayState" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__GetDisplayState__Static>(apis::libgui::SurfaceComposerClient::Api.GetDisplayState);
+        if constexpr ("SurfaceComposerClient::GetDisplayInfo" == descriptor)
+            return reinterpret_cast<types::apis::libgui::generic::SurfaceComposerClient__GetDisplayInfo__Static>(apis::libgui::SurfaceComposerClient::Api.GetDisplayInfo);
+
+        if constexpr ("SurfaceComposerClient::OpenGlobalTransaction" == descriptor)
+            return reinterpret_cast<types::apis::libgui::v5_v7::SurfaceComposerClient__OpenGlobalTransaction__Static>(apis::libgui::SurfaceComposerClient::Api.OpenGlobalTransaction);
+        if constexpr ("SurfaceComposerClient::CloseGlobalTransaction" == descriptor)
+            return reinterpret_cast<types::apis::libgui::v5_v7::SurfaceComposerClient__CloseGlobalTransaction__Static>(apis::libgui::SurfaceComposerClient::Api.CloseGlobalTransaction);
+    }
+
+} // namespace android::anative_window_creator::detail::compat
+
+namespace android::anative_window_creator::detail::compat
+{
+    // NOTE: No default implementation
+    extern size_t SystemVersion;
+
+    struct String8
+    {
+        char data[1024];
+
+        String8(const char *const string)
+        {
+            ApiInvoker<"String8::Constructor">()(data, string);
+        }
+
+        ~String8()
+        {
+            ApiInvoker<"String8::Destructor">()(data);
+        }
+
+        operator void *()
+        {
+            return reinterpret_cast<void *>(data);
+        }
+    };
+
+    struct LayerMetadata
+    {
+        char data[1024];
+
+        LayerMetadata()
+        {
+            if (9 < SystemVersion)
+                ApiInvoker<"LayerMetadata::Constructor@v10">()(data);
+        }
+
+        void SetInt32(types::MetadataType key, int32_t value)
+        {
+            if (9 < SystemVersion)
+                ApiInvoker<"LayerMetadata::SetInt32@v10">()(data, key, value);
+        }
+
+        operator void *()
+        {
+            if (9 < SystemVersion)
+                return reinterpret_cast<void *>(data);
+            else
+                return nullptr;
+        }
+    };
+
+    struct Surface
+    {
+    };
+
+    struct SurfaceControl
+    {
+        void *data;
+        int32_t width, height;
+        bool skipScreenshot;
+
+        SurfaceControl(void *data = nullptr)
+            : data(data),
+              width(0),
+              height(0),
+              skipScreenshot(false)
+        {
+        }
+        SurfaceControl(void *data, int32_t width, int32_t height, bool skipScreenshot)
+            : data(data),
+              width(width),
+              height(height),
+              skipScreenshot(skipScreenshot)
+        {
+        }
+
+        operator bool() const
+        {
+            return nullptr != data;
+        }
+
+        operator types::StrongPointer<void> &()
+        {
+            static types::StrongPointer<void> result;
+
+            result.pointer = data;
+
+            return result;
+        }
+
+        Surface *GetSurface()
+        {
+            if (nullptr == data)
+                return nullptr;
+
+            auto result = ApiInvoker<"SurfaceControl::GetSurface">()(data);
+
+            return reinterpret_cast<Surface *>(reinterpret_cast<size_t>(result.pointer) + sizeof(std::max_align_t) / 2);
+        }
+
+        types::StrongPointer<void> GetParentingLayer()
+        {
+            if (nullptr == data)
+                return {};
+
+            if (12 > SystemVersion)
+            {
+                types::StrongPointer<void> result;
+
+                result.pointer = data;
 
                 return result;
             }
-        };
 
-        inline std::vector<DumpDisplayInfo> ParseDumpDisplayInfo(const std::string_view &dumpDisplayInfo)
+            return ApiInvoker<"SurfaceControl::GetParentingLayer">()(data);
+        }
+
+        void DisConnect()
         {
-            constexpr auto SubStringView = [](const std::string_view &str, std::string_view start, std::string_view end, int startOffset = 0) -> std::string_view
+            if (nullptr == data)
+                return;
+
+            ApiInvoker<"SurfaceControl::DisConnect">()(data);
+        }
+
+        void SetLayer(int32_t z)
+        {
+            if (nullptr == data || 8 < SystemVersion)
+                return;
+
+            ApiInvoker<"SurfaceControl::SetLayer@v8">()(data, z);
+        }
+
+        void DestroySurface(Surface *surface)
+        {
+            if (nullptr == data || nullptr == surface)
+                return;
+
+            ApiInvoker<"RefBase::DecStrong">()(reinterpret_cast<Surface *>(reinterpret_cast<size_t>(surface) - sizeof(std::max_align_t) / 2), this);
+            if (7 > SystemVersion)
+                ApiInvoker<"Surface::DisConnect@v6">()(reinterpret_cast<Surface *>(reinterpret_cast<size_t>(surface) - sizeof(std::max_align_t) / 2), -1);
+            else
+                DisConnect();
+            ApiInvoker<"RefBase::DecStrong">()(data, this);
+        }
+    };
+
+    struct SurfaceComposerClientTransaction
+    {
+        char data[1024];
+
+        SurfaceComposerClientTransaction()
+        {
+            if (12 > SystemVersion)
+                ApiInvoker<"SurfaceComposerClient::Transaction::Constructor@v11">()(data, data);
+            else
+                ApiInvoker<"SurfaceComposerClient::Transaction::Constructor@v12">()(data);
+        }
+
+        void *SetLayer(types::StrongPointer<void> &surfaceControl, int32_t z)
+        {
+            return ApiInvoker<"SurfaceComposerClient::Transaction::SetLayer">()(data, surfaceControl, z);
+        }
+
+        void *SetLayerStack(types::StrongPointer<void> &surfaceControl, uint32_t layerStack)
+        {
+            return ApiInvoker<"SurfaceComposerClient::Transaction::SetLayerStack">()(data, surfaceControl, layerStack);
+        }
+
+        void *SetTrustedOverlay(types::StrongPointer<void> &surfaceControl, bool isTrustedOverlay)
+        {
+            return ApiInvoker<"SurfaceComposerClient::Transaction::SetTrustedOverlay">()(data, surfaceControl, isTrustedOverlay);
+        }
+
+        void Show(types::StrongPointer<void> &surfaceControl)
+        {
+            ApiInvoker<"SurfaceComposerClient::Transaction::Show">()(data, surfaceControl);
+        }
+
+        void Hide(types::StrongPointer<void> &surfaceControl)
+        {
+            ApiInvoker<"SurfaceComposerClient::Transaction::Hide">()(data, surfaceControl);
+        }
+
+        void Reparent(types::StrongPointer<void> &surfaceControl, types::StrongPointer<void> &newParentHandle)
+        {
+            ApiInvoker<"SurfaceComposerClient::Transaction::Reparent">()(data, surfaceControl, newParentHandle);
+        }
+
+        void SetMatrix(types::StrongPointer<void> &surfaceControl, float dsdx, float dtdx, float dsdy, float dtdy)
+        {
+            ApiInvoker<"SurfaceComposerClient::Transaction::SetMatrix">()(data, surfaceControl, dsdx, dtdx, dsdy, dtdy);
+        }
+
+        void SetPosition(types::StrongPointer<void> &surfaceControl, float x, float y)
+        {
+            ApiInvoker<"SurfaceComposerClient::Transaction::SetPosition">()(data, surfaceControl, x, y);
+        }
+
+        void SetInputWindowInfo(types::StrongPointer<void> &surfaceControl, void *windowInfo)
+        {
+            ApiInvoker<"SurfaceComposerClient::Transaction::SetInputWindowInfo@v10">()(data, surfaceControl, windowInfo);
+        }
+
+        int32_t Apply(bool synchronous, bool oneWay)
+        {
+            if (13 > SystemVersion)
+                return ApiInvoker<"SurfaceComposerClient::Transaction::Apply@v12">()(data, synchronous);
+            else
+                return ApiInvoker<"SurfaceComposerClient::Transaction::Apply@v13">()(data, synchronous, oneWay);
+        }
+    };
+
+    struct SurfaceComposerClient
+    {
+        char data[1024];
+
+        SurfaceComposerClient()
+        {
+            ApiInvoker<"SurfaceComposerClient::Constructor">()(data);
+            ApiInvoker<"RefBase::IncStrong">()(data, this);
+        }
+
+        SurfaceControl CreateSurface(const char *name, int32_t width, int32_t height, types::WindowFlags windowFlags = {}, bool skipScreenshot = false)
+        {
+            static void *parentHandle = nullptr;
+
+            parentHandle = nullptr;
+            String8 windowName(name);
+            types::PixelFormat pixelFormat = types::PixelFormat::RGBA_8888;
+            LayerMetadata layerMetadata{};
+
+            types::StrongPointer<void> result{};
+            switch (SystemVersion)
             {
-                auto startIt = str.find(start, startOffset);
-                if (std::string::npos == startIt)
-                    return {};
+            case 5:
+            case 6:
+            case 7:
+            {
+                result = ApiInvoker<"SurfaceComposerClient::CreateSurface@v7">()(data, windowName, width, height, pixelFormat, windowFlags);
+                break;
+            }
+            case 8:
+            case 9:
+            {
+                uint32_t windowType = skipScreenshot ? types::WINDOW_TYPE_DONT_SCREENSHOT : 0;
 
-                auto endIt = str.find(end, startIt + start.size());
-                if (std::string::npos == endIt)
-                    return {};
+                result = ApiInvoker<"SurfaceComposerClient::CreateSurface@v9">()(data, windowName, width, height, pixelFormat, windowFlags, parentHandle, windowType, 0);
+                break;
+            }
+            case 10:
+            {
+                if (skipScreenshot)
+                    layerMetadata.SetInt32(types::MetadataType::WINDOW_TYPE, types::WINDOW_TYPE_DONT_SCREENSHOT);
 
-                return str.substr(startIt + start.size(), endIt - startIt - start.size());
+                result = ApiInvoker<"SurfaceComposerClient::CreateSurface@v10">()(data, windowName, width, height, pixelFormat, windowFlags, parentHandle, layerMetadata);
+                break;
+            }
+            case 11:
+            {
+                if (skipScreenshot)
+                    layerMetadata.SetInt32(types::MetadataType::WINDOW_TYPE, types::WINDOW_TYPE_DONT_SCREENSHOT);
+
+                result = ApiInvoker<"SurfaceComposerClient::CreateSurface@v11">()(data, windowName, width, height, pixelFormat, windowFlags, parentHandle, layerMetadata, nullptr);
+                break;
+            }
+            case 12:
+            case 13:
+            {
+                using types::operator|=;
+
+                if (skipScreenshot)
+                    windowFlags |= types::WindowFlags::eSkipScreenshot;
+
+                result = ApiInvoker<"SurfaceComposerClient::CreateSurface@v13">()(data, windowName, width, height, pixelFormat, windowFlags, &parentHandle, layerMetadata, nullptr);
+                break;
+            }
+            // Android 17+ takes `metadata` by const reference instead of by value:
+            //     14 ~ 16 : createSurface(..., LayerMetadata metadata, ...)        // BY VALUE
+            //     17+     : createSurface(..., const LayerMetadata& metadata, ...) // BY CONST REF
+            // That qualifier rewrite mangles differently, so libgui.so on 17 exports a DIFFERENT symbol
+            // and the pre-17 one is gone -- the descriptor pair {14,16} / {17,UINT_MAX} fills the shared
+            // Api.CreateSurface slot with whichever one this device has, and the case must pick the
+            // matching cast. Both casts take the identical argument list (by-value vs by-ref is a
+            // caller-side copy, invisible at the ABI boundary -- see v17_infinite), so only the "@v14" vs
+            // "@v17" suffix differs; every argument is unchanged. Dispatch is a plain version split, no
+            // probing: 16 QPR never touched createSurface, unlike mirrorSurface.
+            case 14:
+            case 15:
+            case 16:
+            {
+                using types::operator|=;
+
+                if (skipScreenshot)
+                    windowFlags |= types::WindowFlags::eSkipScreenshot;
+
+                result = ApiInvoker<"SurfaceComposerClient::CreateSurface@v14">()(data, windowName, width, height, pixelFormat, windowFlags, &parentHandle, layerMetadata, nullptr);
+                break;
+            }
+            case 17:
+            {
+                using types::operator|=;
+
+                if (skipScreenshot)
+                    windowFlags |= types::WindowFlags::eSkipScreenshot;
+
+                result = ApiInvoker<"SurfaceComposerClient::CreateSurface@v17">()(data, windowName, width, height, pixelFormat, windowFlags, &parentHandle, layerMetadata, nullptr);
+                break;
+            }
+            // Deliberately a HARD STOP, not a fallthrough to the newest known signature.
+            //
+            // Anything landing here is a version this header has never been verified against: either
+            // below SupportedMinVersion (5), or 18 and up. Note the asymmetry with the descriptor table,
+            // which is intentionally written {17, UINT_MAX} -- so on an 18 device ApiResolver WILL happily
+            // fill Api.CreateSurface with the 17 symbol, and this switch is the only thing refusing to
+            // call through it. That is the point: resolution is permissive, invocation is strict. An 18
+            // libgui.so may well still export the const-ref symbol, but "may well" is not something to
+            // build a surface on -- if it silently changed again (as 17 did to 16, and as 16 QPR did to
+            // mirrorSurface), calling it would corrupt the argument frame rather than merely fail.
+            //
+            // Adding support for a new release therefore means editing THIS switch, which forces whoever
+            // does it to go pull that release's SurfaceComposerClient.h first -- the same evidence-based
+            // step that established the 14~16 / 17 split above.
+            //
+            // Terminates the process instead of returning: there is no meaningful value to hand back.
+            // A `break` would leave `result` a null StrongPointer, and the code below the switch
+            // unconditionally feeds it to SetTrustedOverlay()/SetLayer() and then returns
+            // {result.get(), ...} -- i.e. the caller would crash on a null SurfaceControl somewhere
+            // far away from the real cause. `return {}` would only push the same null check onto every
+            // caller. exit() is [[noreturn]], so nothing below can run with a bogus surface.
+            // Same spelling as the exit(-1) already used in VulkanGraphics.cpp.
+            default:
+            {
+                LogError("[!] Unsupported system version for createSurface: %zu", SystemVersion);
+                exit(-1);
+            }
+            }
+
+            if (12 <= SystemVersion)
+            {
+                static SurfaceComposerClientTransaction transaction;
+
+                transaction.SetTrustedOverlay(result, true);
+                transaction.SetLayer(result, INT_MAX);
+                transaction.Apply(false, true);
+            }
+            else if (8 >= SystemVersion)
+            {
+                OpenGlobalTransaction();
+                SurfaceControl{result.get()}.SetLayer(INT_MAX);
+                CloseGlobalTransaction(false);
+            }
+
+            return {result.get(), width, height, skipScreenshot};
+        }
+
+        SurfaceControl MirrorSurface(SurfaceControl &surface, uint32_t layerStack)
+        {
+            using mirror_surfaces_t = std::pair<void *, void *>;
+            constexpr auto MirrorSurfacesDeleter = [](mirror_surfaces_t *pair)
+            {
+                SurfaceControl fakeSurface;
+
+                ApiInvoker<"SurfaceControl::DisConnect@v14">()(pair->first);
+                ApiInvoker<"RefBase::DecStrong">()(pair->first, fakeSurface.data);
+
+                ApiInvoker<"SurfaceControl::DisConnect@v14">()(pair->second);
+                ApiInvoker<"RefBase::DecStrong">()(pair->second, fakeSurface.data);
+
+                delete pair;
             };
 
-            std::vector<DumpDisplayInfo> result;
+            using mirror_surfaces_proxy_t = std::unique_ptr<mirror_surfaces_t, decltype(MirrorSurfacesDeleter)>;
 
-            // DisplayDeviceInfo
-            auto dumpDisplayInfoIt = std::string_view::npos;
-            while (std::string_view::npos != (dumpDisplayInfoIt = dumpDisplayInfo.find("DisplayDeviceInfo", dumpDisplayInfoIt + 1)))
+            if (14 > compat::SystemVersion)
+                return {};
+            if (surface.skipScreenshot)
             {
-                // 获取 type 字段
-                auto type = SubStringView(dumpDisplayInfo, "type ", ",", dumpDisplayInfoIt);
-                auto uniqueId = SubStringView(dumpDisplayInfo, "uniqueId=\"", "\"", dumpDisplayInfoIt);
-                auto currentLayerStack = SubStringView(dumpDisplayInfo, "mCurrentLayerStack=", "\n", dumpDisplayInfoIt);
-                auto currentLayerStackRect = SubStringView(dumpDisplayInfo, "mCurrentLayerStackRect=", "\n", dumpDisplayInfoIt);
-                auto orientation = SubStringView(dumpDisplayInfo, "mCurrentOrientation=", "\n", dumpDisplayInfoIt);
-
-                if ("-1" == currentLayerStack)
-                {
-                    SURFACE_LOG_ERROR("%s -> Current layer stack is -1, skipping", std::string{uniqueId.begin(), uniqueId.end()}.data());
-                    continue;
-                }
-
-                if (uniqueId.empty() || currentLayerStack.empty()) {
-                    continue;
-                }
-
-                result.push_back(DumpDisplayInfo::MakeFromRawDumpInfo(uniqueId, currentLayerStack, currentLayerStackRect, orientation, type));
+                LogInfo("[=] Surface not need mirror: skipScreenshot is true");
+                return {};
+            }
+            if (0 == surface.width || 0 == surface.height)
+            {
+                LogInfo("[=] Surface not need mirror: width or height is 0");
+                return {};
             }
 
-            return result;
+            // mirrorSurface has THREE mutually exclusive signatures:
+            //   * Android 11 ~ 16 non-QPR : sp<SurfaceControl> mirrorSurface(SurfaceControl*)
+            //   * Android 16 QPR          : sp<SurfaceControl> mirrorSurface(SurfaceControl*, SurfaceControl* stopAt = nullptr)
+            //   * Android 17+             : sp<SurfaceControl> mirrorSurface(SurfaceControl*, SurfaceControl* stopAt = nullptr,
+            //                                                                SurfaceControl* cropBy = nullptr)
+            //
+            // 17+ is dispatched by VERSION, exactly like CreateSurface() above: 17 removed both the
+            // 1-arg and the 2-arg overloads, so the 3-arg symbol is the only mirrorSurface a 17+
+            // libgui.so can export. Nothing is left to choose between, probing cannot add information,
+            // and ApiResolver already treats that descriptor as non-optional (a miss throws during
+            // resolve). Hence a plain `17 <= SystemVersion` test, same shape as `switch (SystemVersion)`
+            // over there, and the matching `@v17` suffix so ApiInvoker's version-gated branch fires.
+            //
+            // 11 ~ 16 STILL has to be dispatched by probing: ro.build.version.release reports "16" for
+            // base, s1, s2 AND QPR alike, so SystemVersion cannot pick between the 1-arg and the 2-arg
+            // symbol. ApiResolver::Resolve tries both 16 overloads and fills whichever libgui.so
+            // exports; only version 16 is genuinely ambiguous, and only there does the probe decide.
+            //
+            // Passing nullptr for `stopAt` / `cropBy` makes the newer overloads behave exactly like the
+            // legacy one -- the whole hierarchy is mirrored and left uncropped
+            // (AOSP: `stopAtHandle = stopAt ? stopAt->getHandle() : nullptr`,
+            //        `cropByHandle = cropBy ? cropBy->getHandle() : nullptr`).
+            types::StrongPointer<void> mirrorSurface{};
+            if (17 <= SystemVersion)
+                mirrorSurface = ApiInvoker<"SurfaceComposerClient::MirrorSurface@v17">()(data, surface.data, nullptr, nullptr);
+            else if (16 == SystemVersion && nullptr != apis::libgui::SurfaceComposerClient::Api.MirrorSurfaceWithStopAt)
+                mirrorSurface = ApiInvoker<"SurfaceComposerClient::MirrorSurfaceWithStopAt">()(data, surface.data, nullptr);
+            else
+                mirrorSurface = ApiInvoker<"SurfaceComposerClient::MirrorSurface@v14">()(data, surface.data);
+            if (nullptr == mirrorSurface.get())
+            {
+                LogError("[-] Failed to mirror surface: %u", layerStack);
+                return {};
+            }
+
+            auto mirrorRootName = "MirrorRoot@" + std::to_string(layerStack);
+            auto mirrorRootSurface = CreateSurface(mirrorRootName.data(), surface.width, surface.height, types::WindowFlags::eNoColorFill);
+            if (!mirrorRootSurface)
+            {
+                LogError("[-] Failed to create mirror root surface: %u", layerStack);
+                return {};
+            }
+
+            static SurfaceComposerClientTransaction transaction;
+            static std::vector<mirror_surfaces_proxy_t> mirrorSurfaces;
+
+            transaction.SetLayer(mirrorRootSurface, INT_MAX);
+            transaction.SetLayerStack(mirrorRootSurface, layerStack);
+            transaction.Apply(false, true);
+
+            transaction.SetLayerStack(mirrorSurface, layerStack);
+            transaction.Show(mirrorSurface);
+            transaction.Reparent(mirrorSurface, mirrorRootSurface);
+            transaction.Apply(false, true);
+
+            mirrorSurfaces.emplace_back(new mirror_surfaces_t{mirrorSurface.get(), mirrorRootSurface.data}, MirrorSurfacesDeleter);
+
+            return mirrorRootSurface;
         }
 
-        // Keep the old function for backward compatibility
-        inline std::vector<std::pair<std::string, std::string>> ParseDisplayInfo(const std::string_view &displayInfo)
+        void ZoomSurface(SurfaceControl &surface, float scaleX, float scaleY)
         {
-            auto dumpInfos = ParseDumpDisplayInfo(displayInfo);
-            std::vector<std::pair<std::string, std::string>> result;
-            
-            for (const auto& info : dumpInfos) {
-                result.emplace_back(info.uniqueId, std::to_string(info.currentLayerStack));
+            static SurfaceComposerClientTransaction transaction;
+
+            transaction.SetMatrix(surface, scaleX, 0.f, 0.f, scaleY);
+            transaction.Apply(false, true);
+        }
+
+        void MoveSurface(SurfaceControl &surface, float x, float y)
+        {
+            static SurfaceComposerClientTransaction transaction;
+
+            transaction.SetPosition(surface, x, y);
+            transaction.Apply(false, true);
+        }
+
+        bool GetDisplayInfo(types::ui::DisplayState *displayInfo) {
+            static types::StrongPointer<void> defaultDisplayToken;
+
+            if (defaultDisplayToken.get() == nullptr) {
+                if (9 >= SystemVersion) {
+                    defaultDisplayToken = ApiInvoker<"SurfaceComposerClient::GetBuiltInDisplay@v9">()(types::ui::DisplayType::DisplayIdMain);
+                } else {
+                    if (14 > SystemVersion) {
+                        defaultDisplayToken = ApiInvoker<"SurfaceComposerClient::GetInternalDisplayToken@v13">()();
+                    } else {
+                        auto displayIds = ApiInvoker<"SurfaceComposerClient::GetPhysicalDisplayIds@v14">()();
+                        if (displayIds.empty())
+                            return false;
+
+                        defaultDisplayToken = ApiInvoker<"SurfaceComposerClient::GetPhysicalDisplayToken@v14">()(displayIds[0]);
+                    }
+                }
             }
-            
+            if (nullptr == defaultDisplayToken.get())
+                return false;
+
+            if (11 <= SystemVersion) {
+                return 0 == ApiInvoker<"SurfaceComposerClient::GetDisplayState@v11">()(defaultDisplayToken, displayInfo);
+           } else {
+                types::ui::DisplayInfo realDisplayInfo{};
+                if (0 != ApiInvoker<"SurfaceComposerClient::GetDisplayInfo@v10">()(defaultDisplayToken, &realDisplayInfo))
+                    return false;
+
+                displayInfo->layerStackSpaceRect.width = realDisplayInfo.w;
+                displayInfo->layerStackSpaceRect.height = realDisplayInfo.h;
+                displayInfo->orientation = static_cast<types::ui::Rotation>(realDisplayInfo.orientation);
+
+                return true;
+            }
+        }
+
+        void OpenGlobalTransaction()
+        {
+            ApiInvoker<"SurfaceComposerClient::OpenGlobalTransaction@v7">()();
+        }
+
+        void CloseGlobalTransaction(bool synchronous)
+        {
+            ApiInvoker<"SurfaceComposerClient::CloseGlobalTransaction@v7">()(synchronous);
+        }
+
+        SurfaceComposerClientTransaction &GetDefaultTransaction()
+        {
+            static SurfaceComposerClientTransaction transaction;
+
+            return transaction;
+        }
+    };
+} // namespace android::anative_window_creator::detail::compat
+
+namespace android::anative_window_creator::detail
+{
+    struct ApiTableDescriptor
+    {
+        static const auto GetDefaultDescriptors()
+        {
+            using namespace android::anative_window_creator::detail::types::apis;
+
+            return std::make_pair(
+                // libutils
+                std::to_array({
+                    // RefBase
+                    ApiDescriptor{5, UINT_MAX, &apis::libutils::RefBase::Api.IncStrong, "_ZNK7android7RefBase9incStrongEPKv"},
+                    ApiDescriptor{5, UINT_MAX, &apis::libutils::RefBase::Api.DecStrong, "_ZNK7android7RefBase9decStrongEPKv"},
+
+                    // String8
+                    ApiDescriptor{5, UINT_MAX, &apis::libutils::String8::Api.Constructor, "_ZN7android7String8C2EPKc"},
+                    ApiDescriptor{5, UINT_MAX, &apis::libutils::String8::Api.Destructor, "_ZN7android7String8D2Ev"},
+                }),
+                // libgui
+                std::to_array({
+                    // LayerMetadata
+                    ApiDescriptor{10, 13, &apis::libgui::LayerMetadata::Api.Constructor, "_ZN7android13LayerMetadataC2Ev"},
+                    ApiDescriptor{14, UINT_MAX, &apis::libgui::LayerMetadata::Api.Constructor, "_ZN7android3gui13LayerMetadataC2Ev"},
+
+                    ApiDescriptor{10, 13, &apis::libgui::LayerMetadata::Api.SetInt32, "_ZN7android13LayerMetadata8setInt32Eji"},
+                    ApiDescriptor{14, UINT_MAX, &apis::libgui::LayerMetadata::Api.SetInt32, "_ZN7android3gui13LayerMetadata8setInt32Eji"},
+
+                    // SurfaceComposerClient
+                    ApiDescriptor{5, UINT_MAX, &apis::libgui::SurfaceComposerClient::Api.Constructor, "_ZN7android21SurfaceComposerClientC2Ev"},
+
+                    ApiDescriptor{5, 7, &apis::libgui::SurfaceComposerClient::Api.CreateSurface, "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8Ejjij"},
+                    ApiDescriptor{8, 8, &apis::libgui::SurfaceComposerClient::Api.CreateSurface, "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8EjjijPNS_14SurfaceControlEjj"},
+                    ApiDescriptor{9, 9, &apis::libgui::SurfaceComposerClient::Api.CreateSurface, "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8EjjijPNS_14SurfaceControlEii"},
+                    ApiDescriptor{10, 10, &apis::libgui::SurfaceComposerClient::Api.CreateSurface, "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8EjjijPNS_14SurfaceControlENS_13LayerMetadataE"},
+                    ApiDescriptor{11, 11, &apis::libgui::SurfaceComposerClient::Api.CreateSurface, "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8EjjijPNS_14SurfaceControlENS_13LayerMetadataEPj"},
+                    ApiDescriptor{12, 13, &apis::libgui::SurfaceComposerClient::Api.CreateSurface, "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8EjjijRKNS_2spINS_7IBinderEEENS_13LayerMetadataEPj"},
+                    // createSurface across 14 ~ 17+. The parameter LIST has been frozen at eight entries
+                    // since 14 (name, w, h, format, flags, parentHandle, metadata, outTransformHint),
+                    // which is why a single range used to cover everything up to UINT_MAX. Android 17
+                    // broke that by changing how `metadata` is passed -- by value became by-const-ref:
+                    //     14 ~ 16 : LayerMetadata metadata        -> ...NS_3gui13LayerMetadataE...
+                    //     17+     : const LayerMetadata& metadata -> ...RKNS_3gui13LayerMetadataE...
+                    //                                                      ^^ the added "RK"
+                    // (AOSP libs/gui/include/gui/SurfaceComposerClient.h, refs/heads/android17-release
+                    //  and android17-security-release, both blob 068c0804e209e0a2e9df6b85ae23c62ee447f8ca.
+                    //  android16-release, android16-qpr1/qpr2-release and main are still by-value, so 16
+                    //  is the correct upper bound here and QPR is NOT involved -- unlike mirrorSurface,
+                    //  where 16 QPR diverged and forced probing.)
+                    //
+                    // Consequently the OLD symbol is absent from a 17 libgui.so and dlsym() would return
+                    // nullptr. These two entries are strictly version-dispatched, NOT optional: their
+                    // ranges are disjoint ({14,16} vs {17,UINT_MAX}), so exactly one passes IsSupported()
+                    // on any device and fills the shared Api.CreateSurface slot -- the same arrangement
+                    // the mirrorSurface pair below uses, and the reason `isOptional` stays false.
+                    ApiDescriptor{14, 16, &apis::libgui::SurfaceComposerClient::Api.CreateSurface, "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8EjjiiRKNS_2spINS_7IBinderEEENS_3gui13LayerMetadataEPj"},
+                    ApiDescriptor{17, UINT_MAX, &apis::libgui::SurfaceComposerClient::Api.CreateSurface, "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8EjjiiRKNS_2spINS_7IBinderEEERKNS_3gui13LayerMetadataEPj"},
+
+                    // Three mutually exclusive mirrorSurface overloads exist across Android 11 ~ 17+:
+                    //   11 ~ 16 non-QPR : ...13mirrorSurfaceEPNS_14SurfaceControlE       (SurfaceControl*)
+                    //   16 QPR1 / QPR2  : ...13mirrorSurfaceEPNS_14SurfaceControlES2_    (SurfaceControl*, SurfaceControl*)
+                    //   17+             : ...13mirrorSurfaceEPNS_14SurfaceControlES2_S2_ (SurfaceControl*, SurfaceControl*, SurfaceControl*)
+                    //
+                    // They are NOT dispatched the same way, and the `isOptional` flags below follow from that.
+                    //
+                    // The 1st and the 3rd are stored into the SAME Api.MirrorSurface slot, again exactly like
+                    //   CreateSurface above: their ranges never overlap ({11,16} vs {17,UINT_MAX}), so on any
+                    //   given device only one of the two descriptors passes IsSupported() and fills it.
+                    //   ApiInvoker then casts that one slot by descriptor.version (@v14 -> 1-arg, @v17 -> 3-arg).
+                    //   Only the 16 QPR 2-arg overload needs its own slot, because it CAN coexist with the
+                    //   1-arg one on the same release and is picked by probing.
+                    //
+                    // 17+ -> pure VERSION dispatch, exactly like CreateSurface. 17 dropped the 1-arg and the
+                    //   2-arg overloads outright, so the 3-arg symbol is the only mirrorSurface a 17+ libgui.so
+                    //   can possibly export: there is no ambiguity left for a probe to resolve. The caller tests
+                    //   `17 <= SystemVersion` and ApiInvoker gates on `descriptor.version` (`@v17`). Hence this
+                    //   entry is deliberately NOT optional -- a miss is a hard error thrown inside the resolve
+                    //   loop, never something to fall back from.
+                    //
+                    // 11 ~ 16 -> still PROBE dispatch, so both entries ARE optional. ro.build.version.release
+                    //   reports "16" for base, s1, s2 AND QPR alike, which means SystemVersion cannot choose
+                    //   between the 1-arg and the 2-arg symbol on that release. Version 16 is the only one that
+                    //   can export either, so it is the only one where the loop legitimately fills two slots and
+                    //   lets the caller pick. Each range is the exact set of releases able to export that
+                    //   overload: 1-arg spans 11 through 16 base/s1/s2, 2-arg ever existed only in 16 QPR1/QPR2.
+                    ApiDescriptor{11, 16, &apis::libgui::SurfaceComposerClient::Api.MirrorSurface, "_ZN7android21SurfaceComposerClient13mirrorSurfaceEPNS_14SurfaceControlE", true},
+                    ApiDescriptor{16, 16, &apis::libgui::SurfaceComposerClient::Api.MirrorSurfaceWithStopAt, "_ZN7android21SurfaceComposerClient13mirrorSurfaceEPNS_14SurfaceControlES2_", true},
+                    ApiDescriptor{17, UINT_MAX, &apis::libgui::SurfaceComposerClient::Api.MirrorSurface, "_ZN7android21SurfaceComposerClient13mirrorSurfaceEPNS_14SurfaceControlES2_S2_"},
+
+                    ApiDescriptor{5, 9, &apis::libgui::SurfaceComposerClient::Api.GetBuiltInDisplay, "_ZN7android21SurfaceComposerClient17getBuiltInDisplayEi"},
+                    ApiDescriptor{10, 13, &apis::libgui::SurfaceComposerClient::Api.GetInternalDisplayToken, "_ZN7android21SurfaceComposerClient23getInternalDisplayTokenEv"},
+                    ApiDescriptor{10, UINT_MAX, &apis::libgui::SurfaceComposerClient::Api.GetPhysicalDisplayIds, "_ZN7android21SurfaceComposerClient21getPhysicalDisplayIdsEv"},
+                    ApiDescriptor{12, UINT_MAX, &apis::libgui::SurfaceComposerClient::Api.GetPhysicalDisplayToken, "_ZN7android21SurfaceComposerClient23getPhysicalDisplayTokenENS_17PhysicalDisplayIdE"},
+
+                    ApiDescriptor{5, 11, &apis::libgui::SurfaceComposerClient::Api.GetDisplayInfo, "_ZN7android21SurfaceComposerClient14getDisplayInfoERKNS_2spINS_7IBinderEEEPNS_11DisplayInfoE"},
+                    ApiDescriptor{11, UINT_MAX, &apis::libgui::SurfaceComposerClient::Api.GetDisplayState, "_ZN7android21SurfaceComposerClient15getDisplayStateERKNS_2spINS_7IBinderEEEPNS_2ui12DisplayStateE"},
+
+                    // SurfaceComposerClient::Transaction
+                    ApiDescriptor{11, 11, &apis::libgui::SurfaceComposerClient::Transaction::Api.CopyConstructor, "_ZN7android21SurfaceComposerClient11TransactionC2ERKS1_"},
+                    ApiDescriptor{12, UINT_MAX, &apis::libgui::SurfaceComposerClient::Transaction::Api.Constructor, "_ZN7android21SurfaceComposerClient11TransactionC2Ev"},
+                    ApiDescriptor{9, UINT_MAX, &apis::libgui::SurfaceComposerClient::Transaction::Api.SetLayer, "_ZN7android21SurfaceComposerClient11Transaction8setLayerERKNS_2spINS_14SurfaceControlEEEi"},
+                    ApiDescriptor{12, UINT_MAX, &apis::libgui::SurfaceComposerClient::Transaction::Api.SetTrustedOverlay, "_ZN7android21SurfaceComposerClient11Transaction17setTrustedOverlayERKNS_2spINS_14SurfaceControlEEEb"},
+
+                    ApiDescriptor{9, 12, &apis::libgui::SurfaceComposerClient::Transaction::Api.Apply, "_ZN7android21SurfaceComposerClient11Transaction5applyEb"},
+                    ApiDescriptor{13, UINT_MAX, &apis::libgui::SurfaceComposerClient::Transaction::Api.Apply, "_ZN7android21SurfaceComposerClient11Transaction5applyEbb"},
+
+                    ApiDescriptor{13, UINT_MAX, &apis::libgui::SurfaceComposerClient::Transaction::Api.SetLayerStack, "_ZN7android21SurfaceComposerClient11Transaction13setLayerStackERKNS_2spINS_14SurfaceControlEEENS_2ui10LayerStackE"},
+                    ApiDescriptor{9, UINT_MAX, &apis::libgui::SurfaceComposerClient::Transaction::Api.Show, "_ZN7android21SurfaceComposerClient11Transaction4showERKNS_2spINS_14SurfaceControlEEE"},
+                    ApiDescriptor{9, UINT_MAX, &apis::libgui::SurfaceComposerClient::Transaction::Api.Hide, "_ZN7android21SurfaceComposerClient11Transaction4hideERKNS_2spINS_14SurfaceControlEEE"},
+                    ApiDescriptor{12, UINT_MAX, &apis::libgui::SurfaceComposerClient::Transaction::Api.Reparent, "_ZN7android21SurfaceComposerClient11Transaction8reparentERKNS_2spINS_14SurfaceControlEEES6_"},
+
+                    ApiDescriptor{9, UINT_MAX, &apis::libgui::SurfaceComposerClient::Transaction::Api.SetMatrix, "_ZN7android21SurfaceComposerClient11Transaction9setMatrixERKNS_2spINS_14SurfaceControlEEEffff"},
+                    ApiDescriptor{9, UINT_MAX, &apis::libgui::SurfaceComposerClient::Transaction::Api.SetPosition, "_ZN7android21SurfaceComposerClient11Transaction11setPositionERKNS_2spINS_14SurfaceControlEEEff"},
+
+                    ApiDescriptor{10, 12, &apis::libgui::SurfaceComposerClient::Transaction::Api.SetInputWindowInfo, "_ZN7android21SurfaceComposerClient11Transaction18setInputWindowInfoERKNS_2spINS_14SurfaceControlEEERKNS_15InputWindowInfoE"},
+                    ApiDescriptor{13, 15, &apis::libgui::SurfaceComposerClient::Transaction::Api.SetInputWindowInfo, "_ZN7android21SurfaceComposerClient11Transaction18setInputWindowInfoERKNS_2spINS_14SurfaceControlEEERKNS_3gui10WindowInfoE"},
+                    ApiDescriptor{16, 16, &apis::libgui::SurfaceComposerClient::Transaction::Api.SetInputWindowInfo, "_ZN7android21SurfaceComposerClient11Transaction18setInputWindowInfoERKNS_2spINS_14SurfaceControlEEENS2_INS_3gui16WindowInfoHandleEEE"},
+                    ApiDescriptor{17, UINT_MAX, &apis::libgui::SurfaceComposerClient::Transaction::Api.SetInputWindowInfo, "_ZN7android21SurfaceComposerClient11Transaction18setInputWindowInfoERKNS_2spINS_14SurfaceControlEEERKNS2_INS_3gui16WindowInfoHandleEEE"},
+
+                    // SurfaceComposerClient::GlobalTransaction
+                    ApiDescriptor{5, 8, &apis::libgui::SurfaceComposerClient::Api.OpenGlobalTransaction, "_ZN7android21SurfaceComposerClient21openGlobalTransactionEv"},
+                    ApiDescriptor{5, 8, &apis::libgui::SurfaceComposerClient::Api.CloseGlobalTransaction, "_ZN7android21SurfaceComposerClient22closeGlobalTransactionEb"},
+
+                    // SurfaceControl
+                    ApiDescriptor{5, 11, &apis::libgui::SurfaceControl::Api.GetSurface, "_ZNK7android14SurfaceControl10getSurfaceEv"},
+                    ApiDescriptor{12, UINT_MAX, &apis::libgui::SurfaceControl::Api.GetSurface, "_ZN7android14SurfaceControl10getSurfaceEv"},
+
+                    ApiDescriptor{5, 7, &apis::libgui::Surface::Api.DisConnect, "_ZN7android7Surface10disconnectEi"},
+                    ApiDescriptor{7, UINT_MAX, &apis::libgui::SurfaceControl::Api.DisConnect, "_ZN7android14SurfaceControl10disconnectEv"},
+
+                    ApiDescriptor{12, UINT_MAX, &apis::libgui::SurfaceControl::Api.GetParentingLayer, "_ZN7android14SurfaceControl17getParentingLayerEv"},
+
+                    ApiDescriptor{5, 5, &apis::libgui::SurfaceControl::Api.SetLayer, "_ZN7android14SurfaceControl8setLayerEi"},
+                    ApiDescriptor{6, 7, &apis::libgui::SurfaceControl::Api.SetLayer, "_ZN7android14SurfaceControl8setLayerEj"},
+                    ApiDescriptor{8, 8, &apis::libgui::SurfaceControl::Api.SetLayer, "_ZN7android14SurfaceControl8setLayerEi"},
+                }));
+        }
+    };
+
+    struct ApiResolver
+    {
+        struct ResolverImpl
+        {
+            void *(*Open)(const char *filename, int flag);
+            void *(*Resolve)(void *handle, const char *symbol);
+            int (*Close)(void *handle);
+
+            ResolverImpl()
+                : Open(dlopen),
+                  Resolve(dlsym),
+                  Close(dlclose)
+            {
+            }
+
+            ResolverImpl(decltype(Open) open, decltype(Resolve) resolve, decltype(Close) close)
+                : Open(open),
+                  Resolve(resolve),
+                  Close(close)
+            {
+            }
+        };
+
+        static void Resolve(const ResolverImpl &resolver = {})
+        {
+            static bool resolved = false;
+
+            if (resolved)
+                return;
+
+            std::string systemVersionString(128, 0);
+            systemVersionString.resize(__system_property_get("ro.build.version.release", systemVersionString.data()));
+            if (!systemVersionString.empty())
+                compat::SystemVersion = std::stoi(systemVersionString);
+
+            if (compat::SupportedMinVersion > compat::SystemVersion)
+            {
+                LogError("[!] Unsupported system version: %zu", compat::SystemVersion);
+                return;
+            }
+
+            LogInfo("[*] Starting to resolve symbols for Android %zu", compat::SystemVersion);
+
+#ifdef __LP64__
+            auto libgui = resolver.Open("/system/lib64/libgui.so", RTLD_LAZY);
+            auto libutils = resolver.Open("/system/lib64/libutils.so", RTLD_LAZY);
+#else
+            auto libgui = resolver.Open("/system/lib/libgui.so", RTLD_LAZY);
+            auto libutils = resolver.Open("/system/lib/libutils.so", RTLD_LAZY);
+#endif
+            if (nullptr == libgui || nullptr == libutils)
+            {
+                LogError("[!] Failed to open libgui.so or libutils.so");
+                throw std::runtime_error("Failed to open libgui.so or libutils.so");
+            }
+
+            const auto &[libutilsApis, libguiApis] = ApiTableDescriptor::GetDefaultDescriptors();
+            for (const auto &descriptor : libutilsApis)
+            {
+                if (!descriptor.IsSupported(compat::SystemVersion))
+                    continue;
+
+                *descriptor.storeToTarget = resolver.Resolve(libutils, descriptor.apiSignature);
+                if (nullptr == *descriptor.storeToTarget)
+                {
+                    LogError("[!] Version[Android %zu] [libutils] failed to resolve symbol: %s", compat::SystemVersion, descriptor.apiSignature);
+                    throw std::runtime_error("Failed to resolve symbol");
+                }
+            }
+
+
+            for (const auto &descriptor : libguiApis) {
+                if (!descriptor.IsSupported(compat::SystemVersion))
+                    continue;
+
+                *descriptor.storeToTarget = resolver.Resolve(libgui, descriptor.apiSignature);
+                if (nullptr == *descriptor.storeToTarget) {
+                    if (descriptor.isOptional) {
+                        // Not fatal by itself: this is one member of a set of mutually exclusive
+                        // overloads that live inside the SAME Android release (e.g. mirrorSurface
+                        // with / without `stopAt`). The caller dispatches on whichever pointer got
+                        // filled; the whole group is validated right after this loop.
+                        LogInfo("[*] Version[Android %zu] [libgui] optional symbol not exported: %s", compat::SystemVersion, descriptor.apiSignature);
+                        continue;
+                    }
+                    LogError("[!] Version[Android %zu] [libgui] failed to resolve symbol: %s", compat::SystemVersion, descriptor.apiSignature);
+                    throw std::runtime_error("Failed to resolve symbol");
+                }
+            }
+
+            // Overload-group sanity check -- 11 ~ 16 ONLY.
+            //
+            // On 17+ this check is dead by construction: dispatch there is a plain version test, and the
+            // one descriptor that can fire on 17+ is NOT optional, so a missing 3-arg symbol has already
+            // thrown inside the loop above. There is no group left to validate.
+            //
+            // 11 ~ 16 is the only range whose caller inspects which pointer got filled, hence the only
+            // range where an empty group would mean calling through a null function pointer. The 3-arg
+            // overload now SHARES the MirrorSurface slot, but its descriptor is {17, UINT_MAX}, so on
+            // 11 ~ 16 that slot can only ever hold the 1-arg pointer -- testing the slot here therefore
+            // still means exactly "did the 1-arg symbol resolve", and including the 3-arg case would
+            // only ever weaken the check.
+            if (11 <= compat::SystemVersion && 16 >= compat::SystemVersion &&
+                nullptr == apis::libgui::SurfaceComposerClient::Api.MirrorSurface &&
+                nullptr == apis::libgui::SurfaceComposerClient::Api.MirrorSurfaceWithStopAt) {
+                LogError("[!] Version[Android %zu] [libgui] no mirrorSurface overload found "
+                         "(neither ...13mirrorSurfaceEPNS_14SurfaceControlE nor "
+                         "...13mirrorSurfaceEPNS_14SurfaceControlES2_)",
+                         compat::SystemVersion);
+                throw std::runtime_error("Failed to resolve symbol");
+            }
+            // Ordered exactly like the dispatch in compat::SurfaceComposerClient::MirrorSurface(), so this
+            // log always names the overload that will really be invoked: version decides on 17+, and only
+            // 11 ~ 16 fall through to "whichever symbol resolved".
+            if (17 <= compat::SystemVersion)
+                LogInfo("[+] mirrorSurface selected by version: 3-arg (SurfaceControl*, SurfaceControl* stopAt, SurfaceControl* cropBy) -> Android 17+");
+            else if (nullptr != apis::libgui::SurfaceComposerClient::Api.MirrorSurfaceWithStopAt)
+                LogInfo("[+] mirrorSurface resolved: 2-arg (SurfaceControl*, SurfaceControl* stopAt) -> Android 16 QPR");
+            else if (11 <= compat::SystemVersion)
+                LogInfo("[+] mirrorSurface resolved: 1-arg (SurfaceControl*) -> Android 11 ~ 16 non-QPR");
+
+            resolver.Close(libutils);
+            resolver.Close(libgui);
+            resolved = true;
+            LogInfo("[+] Version[Android %zu] resolved all symbols", compat::SystemVersion);
+        }
+    };
+
+    struct DumpDisplayInfo
+    {
+        std::string uniqueId;
+        uint32_t currentLayerStack;
+        struct
+        {
+            int32_t left;
+            int32_t top;
+            int32_t right;
+            int32_t bottom;
+        } currentLayerStackRect;
+
+        static DumpDisplayInfo MakeFromRawDumpInfo(const std::string_view &uniqueId, const std::string_view &currentLayerStack, const std::string_view &currentLayerStackRect)
+        {
+            DumpDisplayInfo result;
+
+            result.uniqueId = std::string{uniqueId.begin(), uniqueId.end()};
+            result.currentLayerStack = static_cast<uint32_t>(std::stoul(std::string{currentLayerStack.begin(), currentLayerStack.end()}));
+
+            auto leftPos = currentLayerStackRect.find("(") + 1;
+            auto topPos = currentLayerStackRect.find(", ", leftPos);
+            auto rightPos = currentLayerStackRect.find(" - ", topPos + 2);
+            auto bottomPos = currentLayerStackRect.find(", ", rightPos + 3);
+            auto endPos = currentLayerStackRect.find(")", bottomPos + 2);
+
+            // Don't check it, even though it might cause a crash.
+            result.currentLayerStackRect.left = std::stoi(std::string{currentLayerStackRect.begin() + leftPos, currentLayerStackRect.begin() + topPos});
+            result.currentLayerStackRect.top = std::stoi(std::string{currentLayerStackRect.begin() + topPos + 2, currentLayerStackRect.begin() + rightPos});
+            result.currentLayerStackRect.right = std::stoi(std::string{currentLayerStackRect.begin() + rightPos + 3, currentLayerStackRect.begin() + bottomPos});
+            result.currentLayerStackRect.bottom = std::stoi(std::string{currentLayerStackRect.begin() + bottomPos + 2, currentLayerStackRect.begin() + endPos});
+
             return result;
         }
+    };
+
+    struct MirrorLayerTransform
+    {
+        bool isAspectRatioSimilar;
+        float widthScale;
+        float heightScale;
+        float offsetX;
+        float offsetY;
+    };
+
+    inline std::vector<DumpDisplayInfo> ParseDumpDisplayInfo(const std::string_view &dumpDisplayInfo)
+    {
+        constexpr auto SubStringView = [](const std::string_view &str, std::string_view start, std::string_view end, int startOffset = 0) -> std::string_view
+        {
+            auto startIt = str.find(start, startOffset);
+            if (std::string::npos == startIt)
+                return {};
+
+            auto endIt = str.find(end, startIt + start.size());
+            if (std::string::npos == endIt)
+                return {};
+
+            return str.substr(startIt + start.size(), endIt - startIt - start.size());
+        };
+
+        std::vector<DumpDisplayInfo> result;
+
+        // DisplayDeviceInfo
+        auto dumpDisplayInfoIt = std::string_view::npos;
+        while (std::string_view::npos != (dumpDisplayInfoIt = dumpDisplayInfo.find("DisplayDeviceInfo", dumpDisplayInfoIt + 1)))
+        {
+            auto uniqueId = SubStringView(dumpDisplayInfo, "mUniqueId=", "\n", dumpDisplayInfoIt);
+            auto currentLayerStack = SubStringView(dumpDisplayInfo, "mCurrentLayerStack=", "\n", dumpDisplayInfoIt);
+            auto currentLayerStackRect = SubStringView(dumpDisplayInfo, "mCurrentLayerStackRect=", "\n", dumpDisplayInfoIt);
+
+            if ("-1" == currentLayerStack)
+            {
+                LogError("[-] %s -> Current layer stack is -1, skipping", std::string{uniqueId.begin(), uniqueId.end()}.data());
+
+                continue;
+            }
+
+            result.push_back(DumpDisplayInfo::MakeFromRawDumpInfo(uniqueId, currentLayerStack, currentLayerStackRect));
+        }
+
+        return result;
     }
 
-    class ANativeWindowCreator {
+    inline MirrorLayerTransform CalcMirrorLayerTransform(float targetWidth, float targetHeight, float sourceWidth, float sourceHeight, float epsilon = 0.002)
+    {
+        if (0.f == targetHeight || 0.f == sourceHeight)
+            throw std::runtime_error("[-] Invalid height");
+
+        MirrorLayerTransform result{
+            .isAspectRatioSimilar = std::abs(targetWidth / targetHeight - sourceWidth / sourceHeight) < epsilon,
+            .widthScale = sourceWidth / targetWidth,
+            .heightScale = sourceHeight / targetHeight,
+        };
+        if (result.isAspectRatioSimilar)
+            return result;
+
+        if (result.widthScale > result.heightScale)
+        {
+            result.offsetX = (sourceWidth - targetWidth * result.heightScale) / 2;
+            result.widthScale = result.heightScale;
+        }
+        else
+        {
+            result.offsetY = (sourceHeight - targetHeight * result.widthScale) / 2;
+            result.heightScale = result.widthScale;
+        }
+
+        return result;
+    }
+} // namespace android::anative_window_creator::detail
+
+namespace android
+{
+    class ANativeWindowCreator
+    {
     public:
-        struct DisplayInfo {
+        struct DisplayInfo
+        {
             int32_t orientation;
             int32_t width;
             int32_t height;
         };
 
+        struct CreateOptions
+        {
+            const char *name;
+            int32_t width;
+            int32_t height;
+            bool skipScreenshot;
+        };
+
     public:
-        static detail::SurfaceComposerClient &GetComposerInstance() {
-            static detail::SurfaceComposerClient surfaceComposerClient;
+        static void SetupCustomApiResolver(const anative_window_creator::detail::ApiResolver::ResolverImpl &resolver)
+        {
+            anative_window_creator::detail::ApiResolver::Resolve(resolver);
+        }
+
+    public:
+        static anative_window_creator::detail::compat::SurfaceComposerClient &GetComposerInstance()
+        {
+            anative_window_creator::detail::ApiResolver::Resolve();
+
+            static anative_window_creator::detail::compat::SurfaceComposerClient surfaceComposerClient;
+
             return surfaceComposerClient;
         }
 
-        static DisplayInfo GetDisplayInfo() {
+        static DisplayInfo GetDisplayInfo()
+        {
             auto &surfaceComposerClient = GetComposerInstance();
-            detail::ui::DisplayState displayInfo{};
-
+            anative_window_creator::detail::types::ui::DisplayState displayInfo{};
             if (!surfaceComposerClient.GetDisplayInfo(&displayInfo))
                 return {};
-            
+
             DisplayInfo local_displayInfo{0};   
             int32_t local_orientation = static_cast<int32_t>(displayInfo.orientation);  
             int32_t local_abs_x = (displayInfo.layerStackSpaceRect.width > displayInfo.layerStackSpaceRect.height ? displayInfo.layerStackSpaceRect.width : displayInfo.layerStackSpaceRect.height);
@@ -983,12 +1763,16 @@ namespace android {
             return local_displayInfo;
         }
 
-        static ANativeWindow *Create(const char *name, int32_t width = -1, int32_t height = -1, bool skipScrenshot_ = false) {
+        static ANativeWindow *Create(const CreateOptions &options = {.name = "AImGui"})
+        {
             auto &surfaceComposerClient = GetComposerInstance();
-            
-            // Auto-retrieve display dimensions
-            while (-1 == width || -1 == height) {
-                detail::ui::DisplayState displayInfo{};
+
+            int32_t width = options.width;
+            int32_t height = options.height;
+            while (0 == width || 0 == height)
+            {
+                anative_window_creator::detail::types::ui::DisplayState displayInfo{};
+
                 if (!surfaceComposerClient.GetDisplayInfo(&displayInfo))
                     break;
 
@@ -998,59 +1782,56 @@ namespace android {
                 break;
             }
 
-            // Create Surface
-            auto surfaceControl = surfaceComposerClient.CreateSurface(name, width, height, 0, skipScrenshot_);
-            if (!surfaceControl.data) {
-                __android_log_print(ANDROID_LOG_ERROR, "ImGui", "[-] Failed to create surface control for: %s", name);
-                return nullptr;
-            }
-
+            auto surfaceControl = surfaceComposerClient.CreateSurface(options.name, width, height, {}, options.skipScreenshot);
             auto nativeWindow = reinterpret_cast<ANativeWindow *>(surfaceControl.GetSurface());
-            if (!nativeWindow) {
-                SURFACE_LOG_ERROR("Failed to get native window from surface control");
-                return nullptr;
-            }
 
-            // Cache Surface controller
             m_cachedSurfaceControl.emplace(nativeWindow, std::move(surfaceControl));
-            
-            SURFACE_LOG_INFO("ANativeWindow created successfully: %p", nativeWindow);
+
+            // A NEW view invalidates every cached mirror layer: those were built from the previous
+            // (now destroyed) SurfaceControl and can never be reused. See InvalidateMirrorCache().
+            InvalidateMirrorCache();
+
             return nativeWindow;
         }
 
-        static void Destroy(ANativeWindow *nativeWindow) {
-            auto it = m_cachedSurfaceControl.find(nativeWindow);
-            if (it == m_cachedSurfaceControl.end())
+        static void Destroy(ANativeWindow *nativeWindow)
+        {
+            if (!m_cachedSurfaceControl.contains(nativeWindow))
                 return;
 
-            SURFACE_LOG_INFO("Destroying ANativeWindow: %p", nativeWindow);
-            
-            // Destroy main Surface
-            m_cachedSurfaceControl[nativeWindow].DestroySurface(reinterpret_cast<detail::Surface *>(nativeWindow));
+            m_cachedSurfaceControl[nativeWindow].DestroySurface(reinterpret_cast<anative_window_creator::detail::compat::Surface *>(nativeWindow));
             m_cachedSurfaceControl.erase(nativeWindow);
-            
-            // If this is the last Surface, clear all mirror surfaces
-            if (m_cachedSurfaceControl.empty()) {
-                SURFACE_LOG_INFO("Last surface destroyed, clearing all mirror surfaces");
-                ClearAllMirrorSurfaces();
-            }
+
+            // The mirror layers were built by mirroring THIS surface, so from now on they are stale.
+            InvalidateMirrorCache();
         }
 
-        // Handle multi-display mirroring, this is the key feature for solving permission issues
-        static void ProcessMirrorDisplay() {
+        static void ProcessMirrorDisplay()
+        {
             static std::chrono::steady_clock::time_point lastTime{};
 
-            if (13 > detail::Functionals::GetInstance().systemVersion)
+            if (14 > anative_window_creator::detail::compat::SystemVersion)
+                return;
+            if (std::chrono::steady_clock::now() - lastTime < std::chrono::seconds(1))
                 return;
 
-            if (std::chrono::steady_clock::now() - lastTime < std::chrono::seconds(1))
+            // Check if have surfaces need to mirror
+            static std::vector<anative_window_creator::detail::compat::SurfaceControl *> surfacesNeedToMirror;
+
+            surfacesNeedToMirror.clear();
+            for (auto &[_, surfaceControl] : m_cachedSurfaceControl)
+            {
+                if (!surfaceControl.skipScreenshot)
+                    surfacesNeedToMirror.push_back(&surfaceControl);
+            }
+            if (surfacesNeedToMirror.empty())
                 return;
 
             // Run "dumpsys display" and get result
             auto pipe = popen("dumpsys display", "r");
             if (!pipe)
             {
-                SURFACE_LOG_ERROR("Failed to run dumpsys command");
+                LogError("[-] Failed to run dumpsys command");
                 return;
             }
 
@@ -1060,263 +1841,191 @@ namespace android {
                 dumpDisplayResult += buffer;
             pclose(pipe);
 
-            static std::unordered_map<uint32_t, detail::SurfaceControl> cachedLayerStackMirrorSurfaces;
-            static std::unordered_map<uint32_t, bool> cachedLayerStackIsOffset;
-            static std::unordered_set<uint32_t> cachedLayerStackScales;
-            static std::unordered_set<uint32_t> cachedLayerStackPosition;
+            // Both caches are class MEMBERS (see the private section below), NOT function-local
+            // statics. They are keyed by layerStack, but what they actually hold belongs to the
+            // *source surface*: one MirrorRoot was created by mirroring ONE concrete SurfaceControl.
+            // When the view is recreated (permeate_record toggle -> Unbind + Destroy + Create +
+            // Rebind) those cached mirrors still point at the DESTROYED surface, `contains(layerStack)`
+            // stays true forever, and the freshly created window is therefore NEVER mirrored again --
+            // recording shows nothing, even after switching back to the recordable state.
+            // ANativeWindowCreator::Create()/Destroy() clear both maps through InvalidateMirrorCache()
+            // so this function rebuilds the mirror layers from the CURRENT view.
+            //
+            // Last applied geometry per layerStack. The transform must be recomputed every
+            // time the geometry changes (NOT just once), otherwise rotating back to a
+            // previous orientation keeps the stale scale/offset and the recorded content
+            // ends up shrunk / mismatched. Comparing values also lets us reset to identity
+            // when the layerstack rect matches the built-in display again.
+            auto &cachedLayerStackMirrorSurfaces = m_cachedLayerStackMirrorSurfaces;
+            auto &cachedLayerStackGeometry = m_cachedLayerStackGeometry;
 
-            auto dumpDisplayInfos = detail::ParseDumpDisplayInfo(dumpDisplayResult);
+            auto dumpDisplayInfos = anative_window_creator::detail::ParseDumpDisplayInfo(dumpDisplayResult);
+
+            // First pass: locate the built-in display (layerStack 0) geometry. Doing this in a
+            // dedicated pass avoids relying on a stale static value when the built-in display
+            // is enumerated after a virtual display.
+            int32_t builtinDisplayWidth = -1, builtinDisplayHeight = -1;
             for (auto &displayInfo : dumpDisplayInfos)
             {
-                // Update multi display layer scale
-                static int32_t builtinDisplayWidth = -1, builtinDisplayHeight = -1, builtinDisplayOrientation = 0;
                 if (0 == displayInfo.currentLayerStack)
                 {
-                    builtinDisplayOrientation = displayInfo.orientation;
-                    if (displayInfo.orientation == 1 || displayInfo.orientation == 3) {
-                        builtinDisplayWidth = displayInfo.currentLayerStackRect.bottom;
-                        builtinDisplayHeight = displayInfo.currentLayerStackRect.right;
-                    } else {
-                        builtinDisplayWidth = displayInfo.currentLayerStackRect.right;
-                        builtinDisplayHeight = displayInfo.currentLayerStackRect.bottom;
-                    }
+                    builtinDisplayWidth = displayInfo.currentLayerStackRect.right;
+                    builtinDisplayHeight = displayInfo.currentLayerStackRect.bottom;
+                    break;
                 }
+            }
 
+            // Second pass: create / refresh the mirror layers of every virtual display.
+            for (auto &displayInfo : dumpDisplayInfos)
+            {
                 // Process mirror display
                 if (0 == displayInfo.currentLayerStack)
                     continue;
 
-                int32_t surfaceDisplayWidth = -1, surfaceDisplayHeight = -1;
-                surfaceDisplayWidth = displayInfo.currentLayerStackRect.bottom < displayInfo.currentLayerStackRect.right ? displayInfo.currentLayerStackRect.bottom : displayInfo.currentLayerStackRect.right;
-                surfaceDisplayHeight = displayInfo.currentLayerStackRect.bottom > displayInfo.currentLayerStackRect.right ? displayInfo.currentLayerStackRect.bottom : displayInfo.currentLayerStackRect.right;
+                const auto layerStack = displayInfo.currentLayerStack;
+                const int32_t layerStackWidth = displayInfo.currentLayerStackRect.right;
+                const int32_t layerStackHeight = displayInfo.currentLayerStackRect.bottom;
 
-                bool offset = false;
-                if (cachedLayerStackIsOffset.find(displayInfo.currentLayerStack) == cachedLayerStackIsOffset.end())
+                if (!cachedLayerStackMirrorSurfaces.contains(layerStack))
                 {
-                    if (builtinDisplayOrientation == 1 || builtinDisplayOrientation == 3)
-                    {
-                        if (surfaceDisplayHeight == displayInfo.currentLayerStackRect.right)
-                        {
-                            cachedLayerStackIsOffset.emplace(displayInfo.currentLayerStack, false);
-                        } else {
-                            cachedLayerStackIsOffset.emplace(displayInfo.currentLayerStack, true);
-                        }
-                        offset = cachedLayerStackIsOffset[displayInfo.currentLayerStack];
-                    }
-                } else {
-                    offset = cachedLayerStackIsOffset[displayInfo.currentLayerStack];
-                }
-                
+                    LogInfo("[=] New display layerstack detected: [%s] -> %u", displayInfo.uniqueId.data(), layerStack);
 
-                if (cachedLayerStackMirrorSurfaces.find(displayInfo.currentLayerStack) == cachedLayerStackMirrorSurfaces.end())
+                    for (auto surfaceControl : surfacesNeedToMirror)
+                    {
+                        auto mirrorLayer = GetComposerInstance().MirrorSurface(*surfaceControl, layerStack);
+
+                        LogInfo("[+] Mirror layer created: %p", mirrorLayer.data);
+                        cachedLayerStackMirrorSurfaces[layerStack].emplace_back(std::move(mirrorLayer));
+                    }
+                }
+
+                if (-1 == builtinDisplayWidth || -1 == builtinDisplayHeight)
+                    continue;
+                if (!cachedLayerStackMirrorSurfaces.contains(layerStack))
+                    continue;
+
+                // Recompute the transform whenever the geometry changes. This branch also runs
+                // when the sizes match the built-in display again (e.g. landscape -> portrait),
+                // in which case CalcMirrorLayerTransform yields identity scale + zero offset and
+                // the mirror layer is correctly reset.
+                const MirrorGeometry geometry{builtinDisplayWidth, builtinDisplayHeight, layerStackWidth, layerStackHeight};
+                auto cachedGeometry = cachedLayerStackGeometry.find(layerStack);
+                if (cachedGeometry != cachedLayerStackGeometry.end() && cachedGeometry->second == geometry)
+                    continue;
+
+                LogInfo("[=] Display layerstack geometry changed[%d x %d]: %u -> %d x %d",
+                        builtinDisplayWidth,
+                        builtinDisplayHeight,
+                        layerStack,
+                        layerStackWidth,
+                        layerStackHeight);
+
+                auto &composerInstance = GetComposerInstance();
+                auto &mirrorLayers = cachedLayerStackMirrorSurfaces.at(layerStack);
+                auto transformParams = anative_window_creator::detail::CalcMirrorLayerTransform(
+                    builtinDisplayWidth,
+                    builtinDisplayHeight,
+                    layerStackWidth,
+                    layerStackHeight);
+
+                for (auto &mirrorLayer : mirrorLayers)
                 {
-                    SURFACE_LOG_INFO("New display layerstack detected: [%s] -> %u", displayInfo.uniqueId.data(), displayInfo.currentLayerStack);
+                    composerInstance.ZoomSurface(mirrorLayer, transformParams.widthScale, transformParams.heightScale);
 
-                    for (auto &[_, surfaceControl] : m_cachedSurfaceControl)
-                    {
-                        auto mirrorLayer = GetComposerInstance().MirrorSurface(surfaceControl, displayInfo.currentLayerStack);
-                        if (mirrorLayer.data) {
-                            SURFACE_LOG_INFO("Mirror layer created: %p", mirrorLayer.data);
-                            cachedLayerStackMirrorSurfaces.emplace(displayInfo.currentLayerStack, std::move(mirrorLayer));
-                            break; // Only create one mirror per layerStack
-                        }
-                    }
+                    // Always re-apply the position: offsetX/offsetY are 0 when the aspect ratio
+                    // matches, so this clears any centering offset left over from a previous
+                    // orientation instead of leaving the mirror layer shifted.
+                    composerInstance.MoveSurface(mirrorLayer, transformParams.offsetX, transformParams.offsetY);
+
+                    LogInfo("[+] Transform mirror layer:%p similar:%d width:%f height:%f x:%f y:%f",
+                            mirrorLayer.data,
+                            transformParams.isAspectRatioSimilar,
+                            transformParams.widthScale,
+                            transformParams.heightScale,
+                            transformParams.offsetX,
+                            transformParams.offsetY);
                 }
 
-                // Handle scaling for different display sizes
-                if (-1 != builtinDisplayWidth && -1 != builtinDisplayHeight && cachedLayerStackMirrorSurfaces.find(displayInfo.currentLayerStack) != cachedLayerStackMirrorSurfaces.end())
-                {
-                    static int32_t lastOrientation = -1;
-                    if (cachedLayerStackScales.find(displayInfo.currentLayerStack) == cachedLayerStackScales.end() || 
-                        lastOrientation != builtinDisplayOrientation)
-                    {
-                        auto &mirrorLayer = cachedLayerStackMirrorSurfaces.at(displayInfo.currentLayerStack);
-
-                        float scaleX = static_cast<float>(surfaceDisplayWidth) / builtinDisplayWidth, scaleY = static_cast<float>(surfaceDisplayHeight) / builtinDisplayHeight;
-                        if (scaleY < scaleX)
-                        {
-                            scaleX = scaleY;
-                        } else {
-                            scaleY = scaleX;
-                        }
-                        
-                        GetComposerInstance().ZoomSurface(mirrorLayer, scaleX, scaleY, builtinDisplayOrientation, offset);
-                        cachedLayerStackScales.emplace(displayInfo.currentLayerStack);
-                        lastOrientation = builtinDisplayOrientation;
-                        SURFACE_LOG_INFO("Update mirror layer scale: %p %f %f", mirrorLayer.data, scaleX, scaleY);
-                    }
-                }
-                // Apply transform to all cached surfaces if needed
-                if (cachedLayerStackMirrorSurfaces.find(displayInfo.currentLayerStack) != cachedLayerStackMirrorSurfaces.end()) {
-                    auto &mirrorLayer = cachedLayerStackMirrorSurfaces.at(displayInfo.currentLayerStack);
-                    if (mirrorLayer.data) {
-                        // Apply position transform based on orientation
-                        static int32_t lastOrientation = -1;
-                        if (builtinDisplayOrientation != lastOrientation || cachedLayerStackPosition.find(displayInfo.currentLayerStack) == cachedLayerStackPosition.end()) {
-                            static detail::SurfaceComposerClientTransaction transaction;
-                            detail::StrongPointer<void> surfacePtr{mirrorLayer.data};
-                            float x = 0, y = 0;
-                            float scaleX = static_cast<float>(surfaceDisplayWidth) / builtinDisplayWidth, scaleY = static_cast<float>(surfaceDisplayHeight) / builtinDisplayHeight;
-                            int index = 0;
-                            if (scaleX <= scaleY) {
-                                scaleY = scaleX;
-                                index = 1;
-                            } else if (scaleY <= scaleX) {
-                                scaleX = scaleY;
-                                index = 2;
-                            }
-                            if (14 <= detail::Functionals::GetInstance().systemVersion && offset) {
-                                switch (builtinDisplayOrientation) {
-                                    case 0: // ROT_0
-                                        if (index == 1) {
-                                            y = (surfaceDisplayHeight - builtinDisplayHeight * scaleY) / 2;
-                                        } else if (index == 2) {
-                                            x = (surfaceDisplayWidth - builtinDisplayWidth * scaleX) / 2;
-                                        }
-                                        break;
-                                    case 1: // ROT_90
-                                        if (index == 1) {
-                                            x = surfaceDisplayWidth - (surfaceDisplayWidth - builtinDisplayWidth * scaleY) / 2;
-                                        } else if (index == 2) {
-                                            x =  surfaceDisplayWidth;
-                                            y = (surfaceDisplayHeight - builtinDisplayHeight * scaleY) / 2;
-                                        }
-                                        break;
-                                    case 2: // ROT_180
-                                        if (index == 1) {
-                                            x = surfaceDisplayWidth - (surfaceDisplayWidth - builtinDisplayWidth * scaleX) / 2;
-                                            y = surfaceDisplayHeight;
-                                        } else if (index == 2) {
-                                            x = surfaceDisplayWidth;
-                                            y = surfaceDisplayHeight - (surfaceDisplayHeight - builtinDisplayHeight * scaleY) / 2;
-                                        }
-                                        break;
-                                    case 3: // ROT_270
-                                        if (index == 1) {
-                                            x = (surfaceDisplayWidth - builtinDisplayWidth * scaleX) / 2;
-                                            y = surfaceDisplayHeight;
-                                        } else if (index == 2) {
-                                            y = builtinDisplayHeight - (surfaceDisplayHeight - builtinDisplayHeight * scaleX) / 2;
-                                        }
-                                        break;
-                                }
-                            } else {
-                                if (index == 1) {
-                                    if (builtinDisplayOrientation == 1 || builtinDisplayOrientation == 3) {
-                                        x = (surfaceDisplayHeight - builtinDisplayHeight * scaleY) / 2;
-                                    } else {
-                                        y = (surfaceDisplayHeight - builtinDisplayHeight * scaleY) / 2;
-                                    }
-                                } else if (index == 2) {
-                                    if (builtinDisplayOrientation == 1 || builtinDisplayOrientation == 3) {
-                                        y = (surfaceDisplayWidth - builtinDisplayWidth * scaleX) / 2;
-                                    } else {
-                                        x = (surfaceDisplayWidth - builtinDisplayWidth * scaleX) / 2;
-                                    }
-                                }
-                            }
-                            transaction.SetPosition(surfacePtr, x, y);
-                            transaction.Apply(false, true);
-                            lastOrientation = builtinDisplayOrientation;
-                            cachedLayerStackPosition.emplace(displayInfo.currentLayerStack);
-                            SURFACE_LOG_INFO("Update mirror layer position: %d %f %p %f %f", index, scaleX, mirrorLayer.data, x, y);
-                        }
-                    }
-                }
+                cachedLayerStackGeometry[layerStack] = geometry;
             }
 
             lastTime = std::chrono::steady_clock::now();
         }
 
-        // Enable automatic mirror display handling (recommended to call periodically in main loop)
-        static void EnableAutoMirrorDisplay(bool enable = true) {
-            static bool autoMirrorEnabled = false;
-            SURFACE_LOG_INFO("EnableAutoMirrorDisplay called with enable=%s", enable ? "true" : "false");
-            autoMirrorEnabled = enable;
-            
-            if (enable) {
-                SURFACE_LOG_INFO("Auto mirror display enabled, calling ProcessMirrorDisplay immediately");
-                ProcessMirrorDisplay(); // Execute immediately once
-            } else {
-                SURFACE_LOG_INFO("Auto mirror display disabled");
+        static void UpdateWindowInfo(ANativeWindow *nativeWindow, void *windowInfo)
+        {
+            if (!m_cachedSurfaceControl.contains(nativeWindow))
+                return;
+
+            auto &transaction = GetComposerInstance().GetDefaultTransaction();
+            auto &surfaceControl = m_cachedSurfaceControl.at(nativeWindow);
+            auto parentingLayer = surfaceControl.GetParentingLayer();
+
+            transaction.SetInputWindowInfo(parentingLayer, windowInfo);
+            transaction.Apply(true, false);
+        }
+
+        static void InvalidateMirrorCache()
+        {
+            if (14 > anative_window_creator::detail::compat::SystemVersion)
+                return;
+
+            // Hide the stale mirror layers before dropping the cache: their source surface no longer
+            // exists, so they can neither render content nor be reused. Ownership stays with the
+            // `mirrorSurfaces` vector inside MirrorSurface(), which disconnects them on exit -- this
+            // only hides them, so there is no double free.
+            if (!m_cachedLayerStackMirrorSurfaces.empty())
+            {
+                anative_window_creator::detail::compat::SurfaceComposerClientTransaction transaction;
+
+                for (auto &[_, mirrorLayers] : m_cachedLayerStackMirrorSurfaces)
+                    for (auto &mirrorLayer : mirrorLayers)
+                        transaction.Hide(mirrorLayer);
+
+                transaction.Apply(false, true);
             }
-        }
 
-        // Get current cached Surface count
-        static size_t GetCachedSurfaceCount() {
-            return m_cachedSurfaceControl.size();
-        }
-
-        // Clear all mirror surfaces
-        static void ClearAllMirrorSurfaces() {
-            SURFACE_LOG_INFO("Clearing all mirror surfaces...");
-            
-            // Clear cached mirrors from ProcessMirrorDisplay
-            ClearLayerStackMirrorSurfaces();
-            
-            SURFACE_LOG_INFO("All mirror surfaces cleared");
-        }
-
-        // Clear mirror surface for specific LayerStack
-        static void ClearMirrorSurfaceForLayerStack(const std::string& layerStack) {
-            SURFACE_LOG_INFO("Clearing mirror surface for layerStack: %s", layerStack.c_str());
-            
-            auto& cachedMirrors = GetLayerStackMirrorSurfaces();
-            auto it = cachedMirrors.find(layerStack);
-            if (it != cachedMirrors.end()) {
-                // SurfaceControl destructor will automatically handle cleanup
-                cachedMirrors.erase(it);
-                SURFACE_LOG_INFO("Mirror surface for layerStack %s cleared", layerStack.c_str());
-            }
-        }
-
-        // Get current mirror surface count
-        static size_t GetMirrorSurfaceCount() {
-            return GetLayerStackMirrorSurfaces().size();
-        }
-
-        // Check if mirror exists for specific LayerStack
-        static bool HasMirrorForLayerStack(const std::string& layerStack) {
-            auto& cachedMirrors = GetLayerStackMirrorSurfaces();
-            return cachedMirrors.find(layerStack) != cachedMirrors.end();
-        }
-
-        // Complete cleanup when application exits
-        static void Cleanup() {
-            SURFACE_LOG_INFO("Performing complete cleanup...");
-            
-            // Clean up all main surfaces
-            for (auto& [nativeWindow, surfaceControl] : m_cachedSurfaceControl) {
-                SURFACE_LOG_DEBUG("Cleaning up surface: %p", nativeWindow);
-                surfaceControl.DestroySurface(reinterpret_cast<detail::Surface *>(nativeWindow));
-            }
-            m_cachedSurfaceControl.clear();
-            
-            // Clear all mirror surfaces
-            ClearAllMirrorSurfaces();
-            
-            SURFACE_LOG_INFO("Complete cleanup finished");
+            m_cachedLayerStackMirrorSurfaces.clear();
+            m_cachedLayerStackGeometry.clear();
         }
 
     private:
-        inline static std::unordered_map<ANativeWindow *, detail::SurfaceControl> m_cachedSurfaceControl;
+        struct MirrorGeometry
+        {
+            int32_t builtinWidth;
+            int32_t builtinHeight;
+            int32_t layerStackWidth;
+            int32_t layerStackHeight;
 
-        // Get reference to LayerStack mirror surface cache
-        static std::unordered_map<std::string, detail::SurfaceControl>& GetLayerStackMirrorSurfaces() {
-            static std::unordered_map<std::string, detail::SurfaceControl> cachedLayerStackMirrorSurfaces;
-            return cachedLayerStackMirrorSurfaces;
-        }
+            bool operator==(const MirrorGeometry &other) const
+            {
+                return builtinWidth == other.builtinWidth &&
+                       builtinHeight == other.builtinHeight &&
+                       layerStackWidth == other.layerStackWidth &&
+                       layerStackHeight == other.layerStackHeight;
+            }
+        };
 
-        // Clear LayerStack mirror surface cache
-        static void ClearLayerStackMirrorSurfaces() {
-            auto& cachedMirrors = GetLayerStackMirrorSurfaces();
-            size_t count = cachedMirrors.size();
-            cachedMirrors.clear();
-            SURFACE_LOG_INFO("Cleared %zu layerStack mirror surfaces", count);
-        }
+        inline static std::unordered_map<ANativeWindow *, anative_window_creator::detail::compat::SurfaceControl> m_cachedSurfaceControl;
+        // Mirror layers of every virtual display, keyed by layerStack. Cleared by InvalidateMirrorCache()
+        // whenever the view is recreated, so ProcessMirrorDisplay() always mirrors the CURRENT surface.
+        inline static std::unordered_map<uint32_t, std::vector<anative_window_creator::detail::compat::SurfaceControl>> m_cachedLayerStackMirrorSurfaces;
+        inline static std::unordered_map<uint32_t, MirrorGeometry> m_cachedLayerStackGeometry;
     };
-}
+} // namespace android
 
-#undef ResolveMethod
+#if LOGTAG_DEFINED
+#undef LOGTAG
+
+#undef LOGTAG_DEFINED
+#endif // LOGTAG_DEFINED
+
+#if LogInfo_DEFINED
+#undef LogInfo
+#undef LogDebug
+#undef LogError
+
+#undef LogInfo_DEFINED
+#endif // LogInfo_DEFINED
 
 #endif // !A_NATIVE_WINDOW_CREATOR_H
